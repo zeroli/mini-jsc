@@ -9,6 +9,7 @@
 
 #include "heap/Heap.h"
 #include "runtime/Identifier.h"
+#include "runtime/Options.h"
 
 namespace JSC {
 
@@ -55,6 +56,12 @@ public:
     std::unique_ptr<Interpreter> interpreter;
     // 内联缓存命中统计（第 10 步，教学用）
     struct { uint64_t hits = 0, misses = 0; } icStats;
+    // 引擎参数与分层编译事件记录（第 15 步）
+    Options options;
+    std::vector<std::string> tierUpLog;
+    void logTierUp(const std::string& msg) {
+        if (options.logTierUp) tierUpLog.push_back(msg);
+    }
 
     // 解析 → 生成字节码 → 链接 CodeBlock → 由 LLInt 执行，返回程序完成值。
     // 语法错误抛 SyntaxError；未捕获的 JS 异常抛 JSException（值在 exception 中）。

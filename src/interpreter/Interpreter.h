@@ -37,6 +37,8 @@ public:
 
 private:
     JSValue run(JSValue* fp);
+    // 执行计数器累加并在达到阈值时触发分层编译（第 15 步）
+    void checkTierUp(CodeBlock* cb, int weight);
     JSValue* begin() { return m_registers.data(); }
     const JSValue* end() const { return m_registers.data() + m_registers.size(); }
     JSValue* end() { return m_registers.data() + m_registers.size(); }

@@ -52,6 +52,37 @@ int CodeBlock::lineForPC(int pc) const {
     return line;
 }
 
+const char* jitTypeName(JITType t) {
+    switch (t) {
+    case JITType::InterpreterThunk: return "LLInt";
+    case JITType::BaselineJIT: return "Baseline";
+    case JITType::DFGJIT: return "DFG";
+    case JITType::FTLJIT: return "FTL";
+    }
+    return "?";
+}
+
+std::string CodeBlock::dumpProfile() const {
+    std::string out = name() + " [" + jitTypeName(m_jitType) + "] counter=" + std::to_string(m_executeCounter) + "\n";
+    const auto& ins = m_unlinked->instructions;
+    for (size_t pc = 0; pc < ins.size();) {
+        const OpcodeInfo& info = opcodeInfo(static_cast<OpcodeID>(ins[pc]));
+        const char* fmt = info.format;
+        for (int i = 0; fmt[i]; ++i) {
+            if (fmt[i] != 'm') continue;
+            const Metadata& md = m_metadata[ins[pc + 1 + i]];
+            out += "  [" + std::to_string(pc) + "] " + info.name;
+            if (md.lhsType || md.rhsType)
+                out += " lhs=" + speculationToString(md.lhsType) + " rhs=" + speculationToString(md.rhsType);
+            out += " result=" + speculationToString(md.resultType);
+            if (md.mode != Metadata::CacheMode::Unset) out += " ic=cached";
+            out += "\n";
+        }
+        pc += info.length;
+    }
+    return out;
+}
+
 void CodeBlock::visitChildren(JSCell* cell, SlotVisitor& v) {
     auto* cb = static_cast<CodeBlock*>(cell);
     for (JSValue c : cb->m_constants) v.append(c);

@@ -73,6 +73,14 @@ JSValue Interpreter::callFunction(JSValue callee, JSValue thisValue, const JSVal
     return run(fp);
 }
 
+void Interpreter::checkTierUp(CodeBlock* cb, int weight) {
+    if (cb->jitType() != JITType::InterpreterThunk || !m_vm.options.useJIT) return;
+    if (!cb->addToCounter(weight, m_vm.options.baselineThreshold)) return;
+    cb->resetCounter();
+    // 第 16 步起在这里编译 Baseline 代码；本步只记录“该升级了”的事件
+    m_vm.logTierUp("tier-up: " + cb->name() + " LLInt -> Baseline");
+}
+
 // ---- 指令分派辅助宏 ----
 #define OPERAND(i) ins[pc + (i)]
 #define GET(i) (isConstantRegister(OPERAND(i)) ? cb->constant(OPERAND(i)) : fp[OPERAND(i)])
@@ -80,6 +88,14 @@ JSValue Interpreter::callFunction(JSValue callee, JSValue thisValue, const JSVal
 #define NEXT(op)                                         \
     pc += opcodeInfo(OpcodeID::op_##op).length;          \
     break
+#define PROFILE_ARITH(m, a, b)                                  \
+    do {                                                         \
+        Metadata& md_ = cb->metadata(OPERAND(m));                \
+        md_.lhsType |= speculationFromValue(a);                  \
+        md_.rhsType |= speculationFromValue(b);                  \
+        md_.resultType |= speculationFromValue(REG(1));          \
+    } while (0)
+#define PROFILE_RESULT(m) cb->metadata(OPERAND(m)).resultType |= speculationFromValue(REG(1))
 #define JUMP(i)                    \
     pc += OPERAND(i);              \
     break
@@ -104,6 +120,8 @@ JSValue Interpreter::run(JSValue* fp) {
                     if (low < begin()) throwError(vm, "RangeError", "Maximum call stack size exceeded");
                     for (JSValue* p = low; p < fp; ++p) *p = JSValue::undefined();
                     m_sp = low;
+                    cb->callCount++;
+                    checkTierUp(cb, vm.options.entryWeight);
                     NEXT(enter);
                 }
                 case OpcodeID::op_mov: REG(1) = GET(2); NEXT(mov);
@@ -118,6 +136,7 @@ JSValue Interpreter::run(JSValue* fp) {
                         REG(1) = JSValue::number(a.asNumber() + b.asNumber());
                     else
                         REG(1) = jsAdd(vm, a, b);
+                    PROFILE_ARITH(4, a, b);
                     NEXT(add);
                 }
                 case OpcodeID::op_sub: {
@@ -127,6 +146,7 @@ JSValue Interpreter::run(JSValue* fp) {
                         REG(1) = JSValue::int32(r);
                     else
                         REG(1) = JSValue::number(toNumber(vm, a) - toNumber(vm, b));
+                    PROFILE_ARITH(4, a, b);
                     NEXT(sub);
                 }
                 case OpcodeID::op_mul: {
@@ -137,17 +157,22 @@ JSValue Interpreter::run(JSValue* fp) {
                         REG(1) = JSValue::int32(r);
                     else
                         REG(1) = JSValue::number(toNumber(vm, a) * toNumber(vm, b));
+                    PROFILE_ARITH(4, a, b);
                     NEXT(mul);
                 }
-                case OpcodeID::op_div:
-                    REG(1) = JSValue::number(toNumber(vm, GET(2)) / toNumber(vm, GET(3)));
+                case OpcodeID::op_div: {
+                    JSValue a = GET(2), b = GET(3);
+                    REG(1) = JSValue::number(toNumber(vm, a) / toNumber(vm, b));
+                    PROFILE_ARITH(4, a, b);
                     NEXT(div);
+                }
                 case OpcodeID::op_mod: {
                     JSValue a = GET(2), b = GET(3);
                     if (a.isInt32() && b.isInt32() && a.asInt32() > 0 && b.asInt32() > 0)
                         REG(1) = JSValue::int32(a.asInt32() % b.asInt32());
                     else
                         REG(1) = JSValue::number(std::fmod(toNumber(vm, a), toNumber(vm, b)));
+                    PROFILE_ARITH(4, a, b);
                     NEXT(mod);
                 }
 #define BITOP(name, expr)                                          \
@@ -221,7 +246,9 @@ JSValue Interpreter::run(JSValue* fp) {
                 case OpcodeID::op_jfalse:
                     if (!toBoolean(GET(1))) { JUMP(2); }
                     NEXT(jfalse);
-                case OpcodeID::op_loop_hint: NEXT(loop_hint);  // 第 15 步：在这里计数并触发分层编译
+                case OpcodeID::op_loop_hint:
+                    checkTierUp(cb, vm.options.loopWeight);
+                    NEXT(loop_hint);
                 case OpcodeID::op_end:
                 case OpcodeID::op_ret: {
                     JSValue result = GET(1);
@@ -237,6 +264,7 @@ JSValue Interpreter::run(JSValue* fp) {
                     // new F()：构造函数没有返回对象时，结果是新建的 this
                     if (static_cast<OpcodeID>(ins[pc]) == OpcodeID::op_construct && !isObject(result)) result = thisV;
                     REG(1) = result;
+                    PROFILE_RESULT(5);
                     NEXT(call);
                 }
 
@@ -256,6 +284,7 @@ JSValue Interpreter::run(JSValue* fp) {
                                                 newFp + CallFrameSlot::firstArgument, argc - 1);
                         if (isConstruct && !isObject(r)) r = newFp[CallFrameSlot::thisArgument];
                         REG(1) = r;
+                        PROFILE_RESULT(5);
                         NEXT(call);
                     }
                     CodeBlock* calleeCB = f->executable()->codeBlock(vm);
@@ -300,6 +329,7 @@ JSValue Interpreter::run(JSValue* fp) {
                 }
                 case OpcodeID::op_get_closure_var:
                     REG(1) = static_cast<JSLexicalEnvironment*>(GET(2).asCell())->slot(OPERAND(3));
+                    PROFILE_RESULT(4);
                     NEXT(get_closure_var);
                 case OpcodeID::op_put_closure_var: {
                     auto* env = static_cast<JSLexicalEnvironment*>(GET(1).asCell());
@@ -322,12 +352,25 @@ JSValue Interpreter::run(JSValue* fp) {
                 }
                 case OpcodeID::op_get_by_id:
                     REG(1) = getByIdWithCache(vm, cb->metadata(OPERAND(4)), GET(2), cb->identifier(OPERAND(3)));
+                    PROFILE_RESULT(4);
                     NEXT(get_by_id);
                 case OpcodeID::op_put_by_id:
                     putByIdWithCache(vm, cb->metadata(OPERAND(4)), GET(1), cb->identifier(OPERAND(2)), GET(3));
                     NEXT(put_by_id);
-                case OpcodeID::op_get_by_val: REG(1) = getByVal(vm, GET(2), GET(3)); NEXT(get_by_val);
-                case OpcodeID::op_put_by_val: putByVal(vm, GET(1), GET(2), GET(3)); NEXT(put_by_val);
+                case OpcodeID::op_get_by_val: {
+                    JSValue base = GET(2), key = GET(3);
+                    REG(1) = getByVal(vm, base, key);
+                    PROFILE_ARITH(4, base, key);
+                    NEXT(get_by_val);
+                }
+                case OpcodeID::op_put_by_val: {
+                    JSValue base = GET(1), key = GET(2);
+                    Metadata& md = cb->metadata(OPERAND(4));
+                    md.lhsType |= speculationFromValue(base);
+                    md.rhsType |= speculationFromValue(key);
+                    putByVal(vm, base, key, GET(3));
+                    NEXT(put_by_val);
+                }
                 case OpcodeID::op_del_by_id:
                     REG(1) = JSValue::boolean(deleteById(vm, GET(2), cb->identifier(OPERAND(3))));
                     NEXT(del_by_id);
@@ -348,6 +391,7 @@ JSValue Interpreter::run(JSValue* fp) {
                         v = JSValue::undefined();
                     }
                     REG(1) = v;
+                    PROFILE_RESULT(3);
                     NEXT(get_global);
                 }
                 case OpcodeID::op_put_global:

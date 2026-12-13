@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "bytecode/UnlinkedCodeBlock.h"
+#include "bytecode/ValueProfile.h"
 #include "runtime/Identifier.h"
 #include "runtime/JSCell.h"
 #include "runtime/JSValue.h"
@@ -38,7 +39,22 @@ struct Metadata {
     JSObject* holder = nullptr;         // Proto
     Structure* holderStructure = nullptr;
     int offset = -1;
+
+    // ---- 剖析信息（第 15 步）----
+    // 算术指令：两个操作数见过的类型 + 结果类型（int32 相加得到 double 即“溢出”）（≈ ArithProfile）
+    // get_by_val/put_by_val：lhs = base 类型，rhs = key 类型（≈ ArrayProfile）
+    // 读取类指令（get_by_id/get_by_val/get_global/get_closure_var/call）：result = 结果类型（≈ ValueProfile）
+    SpeculatedType lhsType = SpecNone;
+    SpeculatedType rhsType = SpecNone;
+    SpeculatedType resultType = SpecNone;
+    bool didOverflow() const { return isSpeculated(lhsType, SpecInt32) && isSpeculated(rhsType, SpecInt32) && (resultType & SpecDouble); }
 };
+
+// 代码当前运行在哪一层（对应 JSC 的 JITType）
+enum class JITType : uint8_t { InterpreterThunk, BaselineJIT, DFGJIT, FTLJIT };
+const char* jitTypeName(JITType t);
+
+class JITCode;
 
 class CodeBlock : public JSCell {
 public:
@@ -61,11 +77,31 @@ public:
     // 字节码偏移对应的源码行号（异常对象的 line 属性用）
     int lineForPC(int pc) const;
 
+    int numMetadata() const { return static_cast<int>(m_metadata.size()); }
+    std::string name() const { return m_unlinked->name.empty() ? std::string("<anonymous>") : m_unlinked->name; }
+
+    // ---- 分层编译（第 15 步）----
+    // 执行计数器（≈ JSC 的 BaselineExecutionCounter）：入口/回边时累加，达到阈值返回 true
+    bool addToCounter(int weight, int threshold) {
+        m_executeCounter += weight;
+        return m_executeCounter >= threshold;
+    }
+    int executeCounter() const { return m_executeCounter; }
+    void resetCounter() { m_executeCounter = 0; }
+    JITType jitType() const { return m_jitType; }
+    void setJITType(JITType t) { m_jitType = t; }
+    // 本 CodeBlock 每次调用的次数（教学统计）
+    uint64_t callCount = 0;
+    // 剖析信息的文本转储（mjsc --dump-profile）
+    std::string dumpProfile() const;
+
     static void visitChildren(JSCell*, SlotVisitor&);
     explicit CodeBlock(std::shared_ptr<UnlinkedCodeBlock> u)
         : JSCell(&s_info, JSType::Executable), m_unlinked(std::move(u)) {}
 
 private:
+    int m_executeCounter = 0;
+    JITType m_jitType = JITType::InterpreterThunk;
     std::shared_ptr<UnlinkedCodeBlock> m_unlinked;
     std::shared_ptr<FunctionNode> m_owner;
     std::vector<JSValue> m_constants;
