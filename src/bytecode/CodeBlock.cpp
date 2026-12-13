@@ -1,6 +1,7 @@
 #include "bytecode/CodeBlock.h"
 
 #include "heap/Heap.h"
+#include "runtime/JSObject.h"
 #include "runtime/Operations.h"
 #include "runtime/VM.h"
 
@@ -42,6 +43,13 @@ int CodeBlock::handlerFor(int pc) const {
 void CodeBlock::visitChildren(JSCell* cell, SlotVisitor& v) {
     auto* cb = static_cast<CodeBlock*>(cell);
     for (JSValue c : cb->m_constants) v.append(c);
+    // JSC 中 IC 对 Structure 是弱引用（GC 后失效的缓存被清除）；这里简化为强引用
+    for (auto& m : cb->m_metadata) {
+        v.append(m.structure);
+        v.append(m.newStructure);
+        v.append(m.holder);
+        v.append(m.holderStructure);
+    }
 }
 
 }  // namespace JSC

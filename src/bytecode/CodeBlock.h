@@ -18,10 +18,25 @@
 namespace JSC {
 
 class Structure;
+class JSObject;
 
 // 指令附带的可写数据（JSC 中每种操作码有自己的 Metadata 结构，这里统一成一个）
 struct Metadata {
     uint32_t executionCount = 0;
+
+    // ---- 内联缓存（第 10 步，对应 JSC 的 GetByIdModeMetadata / PutByIdModeMetadata）----
+    enum class CacheMode : uint8_t {
+        Unset,
+        Self,        // get/put：属性就在对象自身，structure 相同即可直接按 offset 读写
+        Proto,       // get：属性在直接原型 holder 上，还需检查 holder 的 structure
+        Transition,  // put：添加新属性，structure → newStructure，且无需扩容 butterfly
+    };
+    CacheMode mode = CacheMode::Unset;
+    Structure* structure = nullptr;
+    Structure* newStructure = nullptr;  // Transition
+    JSObject* holder = nullptr;         // Proto
+    Structure* holderStructure = nullptr;
+    int offset = -1;
 };
 
 class CodeBlock : public JSCell {

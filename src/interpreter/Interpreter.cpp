@@ -4,6 +4,7 @@
 #include <string>
 
 #include "bytecode/CodeBlock.h"
+#include "bytecode/InlineCache.h"
 #include "runtime/JSObject.h"
 #include "runtime/Operations.h"
 #include "runtime/VM.h"
@@ -212,8 +213,12 @@ JSValue Interpreter::run(JSValue* fp) {
                     REG(1) = JSValue::cell(a);
                     NEXT(new_array);
                 }
-                case OpcodeID::op_get_by_id: REG(1) = getById(vm, GET(2), cb->identifier(OPERAND(3))); NEXT(get_by_id);
-                case OpcodeID::op_put_by_id: putById(vm, GET(1), cb->identifier(OPERAND(2)), GET(3)); NEXT(put_by_id);
+                case OpcodeID::op_get_by_id:
+                    REG(1) = getByIdWithCache(vm, cb->metadata(OPERAND(4)), GET(2), cb->identifier(OPERAND(3)));
+                    NEXT(get_by_id);
+                case OpcodeID::op_put_by_id:
+                    putByIdWithCache(vm, cb->metadata(OPERAND(4)), GET(1), cb->identifier(OPERAND(2)), GET(3));
+                    NEXT(put_by_id);
                 case OpcodeID::op_get_by_val: REG(1) = getByVal(vm, GET(2), GET(3)); NEXT(get_by_val);
                 case OpcodeID::op_put_by_val: putByVal(vm, GET(1), GET(2), GET(3)); NEXT(put_by_val);
                 case OpcodeID::op_del_by_id:

@@ -37,6 +37,8 @@ public:
     // 当前正在传播的 JS 异常值（GC 根）；没有异常时为 empty
     JSValue exception;
     std::unique_ptr<Interpreter> interpreter;
+    // 内联缓存命中统计（第 10 步，教学用）
+    struct { uint64_t hits = 0, misses = 0; } icStats;
 
     // 解析 → 生成字节码 → 链接 CodeBlock → 由 LLInt 执行，返回程序完成值。
     // 语法错误抛 SyntaxError；未捕获的 JS 异常抛 JSException（值在 exception 中）。
