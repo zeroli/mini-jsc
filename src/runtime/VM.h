@@ -1,5 +1,6 @@
 // VM：一个 JS 虚拟机实例的全部状态（对应 JSC 的 runtime/VM.h）。
 #pragma once
+#include <functional>
 #include <map>
 #include <memory>
 #include <new>
@@ -34,6 +35,14 @@ public:
     Structure* functionStructure = nullptr;
     // Object.prototype（第 14 步创建；之前为 null，普通对象没有原型）
     JSValue objectPrototype = JSValue::null();
+    // 其余内建原型（第 14 步）
+    JSValue functionPrototype = JSValue::null();
+    JSValue arrayPrototype = JSValue::null();
+    JSValue stringPrototype = JSValue::null();
+    JSValue numberPrototype = JSValue::null();
+    JSValue booleanPrototype = JSValue::null();
+    // print / console.log 的输出（测试可替换以捕获输出）
+    std::function<void(const std::string&)> printHook;
     // Error.prototype 与各 NativeError.prototype（第 13 步，下标见 ErrorType）
     JSObject* errorPrototypes[7] = {};
     // 按原型缓存的“空对象”初始 Structure（对应 JSC 的 StructureCache）

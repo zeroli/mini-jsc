@@ -190,7 +190,16 @@ JSValue getById(VM& vm, JSValue base, Identifier name) {
         uint32_t i;
         if (parseArrayIndex(name.string(), i) && i < s.size()) return jsString(vm, std::string(1, s[i]));
     }
-    return JSValue::undefined();  // 第 14 步：Number/String/Boolean.prototype 上的方法
+    // 原始值的方法查找：沿对应包装类型的原型（JSC 在这里不会真的创建包装对象）
+    JSValue proto = isString(base) ? vm.stringPrototype
+                    : base.isNumber() ? vm.numberPrototype
+                    : base.isBoolean() ? vm.booleanPrototype
+                                       : JSValue::null();
+    if (isObject(proto)) {
+        JSValue v = asObject(proto)->get(vm, name);
+        if (!v.isEmpty()) return v;
+    }
+    return JSValue::undefined();
 }
 
 void putById(VM& vm, JSValue base, Identifier name, JSValue value) {

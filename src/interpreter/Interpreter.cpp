@@ -51,7 +51,12 @@ JSValue Interpreter::callFunction(JSValue callee, JSValue thisValue, const JSVal
     if (!isFunction(callee)) throwError(m_vm, "TypeError", toString(m_vm, callee) + " is not a function");
     JSFunction* f = asFunction(callee);
     if (f->isNative()) return f->native()(m_vm, thisValue, args, argc);
-    CodeBlock* cb = f->executable()->codeBlock(m_vm);
+    CodeBlock* cb;
+    {
+        // args 可能指向 GC 看不到的 C++ 堆内存（如 std::vector），在它们被拷进寄存器文件之前禁止 GC
+        DeferGC defer(m_vm.heap);
+        cb = f->executable()->codeBlock(m_vm);
+    }
     SpRestore restore{m_sp, m_sp};
     int slots = std::max(argc + 1, cb->numParameters());
     JSValue* fp = m_sp - (CallFrameHeaderSize + slots);

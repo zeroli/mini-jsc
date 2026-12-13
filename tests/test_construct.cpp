@@ -45,7 +45,7 @@ TEST(instanceof_walks_prototype_chain) {
     CHECK_EQ(run("function A() {} function B() {} B.prototype = new A(); var b = new B();"
                  "(b instanceof B) && (b instanceof A);"),
              std::string("true"));
-    CHECK_EQ(run("1 instanceof Object;"), std::string("throw ReferenceError: Object is not defined"));
+    CHECK_EQ(run("1 instanceof Object;"), std::string("false"));
     CHECK_EQ(run("({}) instanceof 1;"), std::string("throw TypeError: Right-hand side of 'instanceof' is not callable"));
 }
 

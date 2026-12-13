@@ -4,6 +4,7 @@
 #include "bytecode/CodeBlock.h"
 #include "interpreter/Interpreter.h"
 #include "runtime/ErrorConstructors.h"
+#include "runtime/JSGlobalObject.h"
 #include "parser/Parser.h"
 #include "runtime/JSFunction.h"
 #include "runtime/JSObject.h"
@@ -22,6 +23,11 @@ VM::VM() {
         v.append(arrayStructure);
         v.append(functionStructure);
         v.append(objectPrototype);
+        v.append(functionPrototype);
+        v.append(arrayPrototype);
+        v.append(stringPrototype);
+        v.append(numberPrototype);
+        v.append(booleanPrototype);
         for (JSObject* p : errorPrototypes) v.append(p);
         v.append(globalObject);
         v.append(exception);
@@ -32,11 +38,8 @@ VM::VM() {
     });
     DeferGC defer(heap);
     nullPrototypeObjectStructure = Structure::create(*this, JSValue::null(), JSType::Object, &JSObject::s_info);
-    arrayStructure = Structure::create(*this, JSValue::null(), JSType::Array, &JSArray::s_info);
-    arrayStructure = Structure::indexingTransition(*this, arrayStructure, IndexingType::Contiguous);
-    functionStructure = Structure::create(*this, JSValue::null(), JSType::Function, &JSFunction::s_info);
-    globalObject = JSObject::create(*this, emptyStructureForPrototype(JSValue::null()));
-    installErrorConstructors(*this, globalObject);
+    // 内建原型、构造函数、全局函数（runtime/JSGlobalObject.cpp）
+    installBuiltins(*this);
     interpreter = std::make_unique<Interpreter>(*this);
 }
 
