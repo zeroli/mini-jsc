@@ -1,0 +1,57 @@
+// CodeBlock：链接后的、可执行的字节码（对应 JSC 的 bytecode/CodeBlock.h）。
+//
+// UnlinkedCodeBlock 与 VM 无关，可以缓存/共享；CodeBlock 则把它“链接”到某个 VM：
+//   - 常量描述 → 真正的 JSValue（字符串常量变成 JSString cell）
+//   - 标识符字符串 → 驻留的 Identifier
+//   - 为每个需要 Metadata 的指令分配一份可写的 Metadata（内联缓存、剖析数据）
+// CodeBlock 本身是 GC cell：它被调用帧的 codeBlock 槽引用，并负责标记常量。
+// 后续步骤还会把 Baseline/DFG/FTL 编译出的代码挂在 CodeBlock 上。
+#pragma once
+#include <memory>
+#include <vector>
+
+#include "bytecode/UnlinkedCodeBlock.h"
+#include "runtime/Identifier.h"
+#include "runtime/JSCell.h"
+#include "runtime/JSValue.h"
+
+namespace JSC {
+
+class Structure;
+
+// 指令附带的可写数据（JSC 中每种操作码有自己的 Metadata 结构，这里统一成一个）
+struct Metadata {
+    uint32_t executionCount = 0;
+};
+
+class CodeBlock : public JSCell {
+public:
+    DECLARE_INFO;
+    // owner：持有 AST 的根节点，保证 UnlinkedCodeBlock 引用的内层函数节点一直存活
+    static CodeBlock* create(VM& vm, std::shared_ptr<UnlinkedCodeBlock> unlinked,
+                             std::shared_ptr<FunctionNode> owner = nullptr);
+
+    const UnlinkedCodeBlock& unlinked() const { return *m_unlinked; }
+    const int32_t* instructions() const { return m_unlinked->instructions.data(); }
+    int numParameters() const { return m_unlinked->numParameters; }
+    int numVars() const { return m_unlinked->numVars; }
+    int numCalleeLocals() const { return m_unlinked->numCalleeLocals; }
+    JSValue constant(int32_t reg) const { return m_constants[reg - FirstConstantRegisterIndex]; }
+    Identifier identifier(int i) const { return m_identifiers[i]; }
+    Metadata& metadata(int i) { return m_metadata[i]; }
+    // 找到覆盖 pc 的第一个异常处理器，返回其目标；没有则返回 -1
+    int handlerFor(int pc) const;
+
+    static void visitChildren(JSCell*, SlotVisitor&);
+    explicit CodeBlock(std::shared_ptr<UnlinkedCodeBlock> u)
+        : JSCell(&s_info, JSType::Executable), m_unlinked(std::move(u)) {}
+
+private:
+    std::shared_ptr<UnlinkedCodeBlock> m_unlinked;
+    std::shared_ptr<FunctionNode> m_owner;
+    std::vector<JSValue> m_constants;
+    std::vector<Identifier> m_identifiers;
+    std::vector<Metadata> m_metadata;
+};
+
+}  // namespace JSC

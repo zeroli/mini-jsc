@@ -1,6 +1,7 @@
 // VM：一个 JS 虚拟机实例的全部状态（对应 JSC 的 runtime/VM.h）。
 #pragma once
 #include <map>
+#include <memory>
 #include <new>
 #include <utility>
 
@@ -11,6 +12,7 @@ namespace JSC {
 
 class Structure;
 class JSObject;
+class Interpreter;
 
 class VM {
 public:
@@ -29,6 +31,16 @@ public:
     Structure* arrayStructure = nullptr;
     // 按原型缓存的“空对象”初始 Structure（对应 JSC 的 StructureCache）
     Structure* emptyStructureForPrototype(JSValue proto);
+
+    // 全局对象：程序顶层的 var/函数声明都是它的属性（第 14 步换成带内建函数的 JSGlobalObject）
+    JSObject* globalObject = nullptr;
+    // 当前正在传播的 JS 异常值（GC 根）；没有异常时为 empty
+    JSValue exception;
+    std::unique_ptr<Interpreter> interpreter;
+
+    // 解析 → 生成字节码 → 链接 CodeBlock → 由 LLInt 执行，返回程序完成值。
+    // 语法错误抛 SyntaxError；未捕获的 JS 异常抛 JSException（值在 exception 中）。
+    JSValue evaluate(const std::string& source);
 
 private:
     std::map<uint64_t, Structure*> m_structureCache;
