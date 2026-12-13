@@ -99,6 +99,8 @@ public:
     void jettisonOptimizedCode();
     unsigned osrExitCount = 0;
     unsigned jettisonCount = 0;
+    bool dfgCompileFailed = false;  // 编译失败（如含异常处理器）后不再尝试
+    bool ftlCompileFailed = false;
     const JSValue* constantPtr(int32_t reg) const { return &m_constants[reg - FirstConstantRegisterIndex]; }
     // 本 CodeBlock 每次调用的次数（教学统计）
     uint64_t callCount = 0;

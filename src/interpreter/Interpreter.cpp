@@ -6,6 +6,7 @@
 
 #include "bytecode/CodeBlock.h"
 #include "bytecode/InlineCache.h"
+#include "dfg/DFGPlan.h"
 #include "jit/JIT.h"
 #include "runtime/ErrorConstructors.h"
 #include "runtime/JSFunction.h"
@@ -104,6 +105,21 @@ bool Interpreter::checkTierUp(CodeBlock* cb, int weight) {
         cb->resetCounter();
         cb->setBaselineCode(compileBaseline(m_vm, cb));
         m_vm.logTierUp("tier-up: " + cb->name() + " LLInt -> Baseline");
+        return true;
+    }
+    if (cb->jitType() == JITType::BaselineJIT) {
+        // Baseline → DFG：剖析信息已经足够多；被作废太多次的函数不再优化（≈ JSC 的 shouldOptimizeNow）
+        if (!o.useDFG || cb->dfgCompileFailed || cb->jettisonCount >= 3) return false;
+        if (!cb->addToCounter(weight, o.dfgThreshold)) return false;
+        cb->resetCounter();
+        auto code = compileDFG(m_vm, cb);
+        if (!code) {
+            cb->dfgCompileFailed = true;
+            m_vm.logTierUp("dfg-compile-failed: " + cb->name());
+            return false;
+        }
+        cb->setOptimizedCode(std::move(code));
+        m_vm.logTierUp("tier-up: " + cb->name() + " Baseline -> DFG");
         return true;
     }
     return false;
