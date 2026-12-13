@@ -83,8 +83,30 @@ std::string CodeBlock::dumpProfile() const {
     return out;
 }
 
+void CodeBlock::setBaselineCode(std::unique_ptr<JITCode> c) {
+    m_baselineCode = std::move(c);
+    if (!m_optimizedCode) m_jitType = JITType::BaselineJIT;
+}
+
+void CodeBlock::setOptimizedCode(std::unique_ptr<JITCode> c) {
+    m_optimizedCode = std::move(c);
+    m_jitType = m_optimizedCode ? m_optimizedCode->type() : (m_baselineCode ? JITType::BaselineJIT : JITType::InterpreterThunk);
+}
+
+void CodeBlock::jettisonOptimizedCode() {
+    // 注意：调用者可能正在执行这份代码（OSR exit 时）；为简单起见把它挪进“墓地”，CodeBlock 销毁时才释放
+    if (m_optimizedCode) m_graveyard.push_back(std::move(m_optimizedCode));
+    setOptimizedCode(nullptr);
+    ++jettisonCount;
+    osrExitCount = 0;
+    m_executeCounter = 0;
+}
+
 void CodeBlock::visitChildren(JSCell* cell, SlotVisitor& v) {
     auto* cb = static_cast<CodeBlock*>(cell);
+    if (cb->m_baselineCode) cb->m_baselineCode->visitChildren(v);
+    if (cb->m_optimizedCode) cb->m_optimizedCode->visitChildren(v);
+    for (auto& g : cb->m_graveyard) g->visitChildren(v);
     for (JSValue c : cb->m_constants) v.append(c);
     for (auto* f : cb->m_functions) v.append(f);
     // JSC 中 IC 对 Structure 是弱引用（GC 后失效的缓存被清除）；这里简化为强引用

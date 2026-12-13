@@ -35,10 +35,22 @@ public:
     const JSValue* stackPointer() const { return m_sp; }
     size_t usedSlots() const { return static_cast<size_t>(end() - m_sp); }
 
+    // ---- 供 JIT 代码使用的入口（第 16 步）----
+    // 执行一个已建好帧头的入口帧：有 JIT 代码就跑最高层的代码，否则进 LLInt
+    JSValue executeFrame(JSValue* fp);
+    // JIT 代码执行 call/construct 指令：在 fp + frameOffset 处建帧并调用（会递归 C++ 栈，
+    // 与 JSC 的 JIT 代码使用机器栈一样，受 kMaxNativeCallDepth 限制）
+    JSValue callFromJIT(JSValue* fp, CodeBlock* cb, JSValue callee, int argc, int frameOffset, bool isConstruct);
+    void setStackPointer(JSValue* sp) { m_sp = sp; }
+    JSValue* registerFileBegin() { return begin(); }
+    // 分层编译：执行计数器累加，必要时编译下一层。返回 true 表示 cb 现在有了更高层的代码
+    bool checkTierUp(CodeBlock* cb, int weight);
+    static constexpr int kMaxNativeCallDepth = 3000;
+
 private:
     JSValue run(JSValue* fp);
-    // 执行计数器累加并在达到阈值时触发分层编译（第 15 步）
-    void checkTierUp(CodeBlock* cb, int weight);
+    // 参数不足时把新帧整体下移、补 undefined（arity fixup），返回调整后的帧指针
+    JSValue* arityFixup(JSValue* newFp, int argc, CodeBlock* calleeCB);
     JSValue* begin() { return m_registers.data(); }
     const JSValue* end() const { return m_registers.data() + m_registers.size(); }
     JSValue* end() { return m_registers.data() + m_registers.size(); }
@@ -47,6 +59,11 @@ private:
     std::vector<JSValue> m_registers;
     JSValue* m_sp;
     size_t m_rootId;
+    int m_nativeDepth = 0;
 };
+
+// 异常第一次经过某帧时，为 Error 对象记录源码行号（各层共用）
+void annotateExceptionLine(VM& vm, CodeBlock* cb, int bytecodeOffset);
+CodeBlock* codeBlockOfFrame(JSValue* fp);
 
 }  // namespace JSC

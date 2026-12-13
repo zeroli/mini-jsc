@@ -12,6 +12,7 @@
 
 #include "bytecode/UnlinkedCodeBlock.h"
 #include "bytecode/ValueProfile.h"
+#include "jit/JITCode.h"
 #include "runtime/Identifier.h"
 #include "runtime/JSCell.h"
 #include "runtime/JSValue.h"
@@ -54,8 +55,6 @@ struct Metadata {
 enum class JITType : uint8_t { InterpreterThunk, BaselineJIT, DFGJIT, FTLJIT };
 const char* jitTypeName(JITType t);
 
-class JITCode;
-
 class CodeBlock : public JSCell {
 public:
     DECLARE_INFO;
@@ -90,6 +89,17 @@ public:
     void resetCounter() { m_executeCounter = 0; }
     JITType jitType() const { return m_jitType; }
     void setJITType(JITType t) { m_jitType = t; }
+    // 各层编译产物（第 16 步起）：Baseline 一直保留；优化代码（DFG/FTL）可能被丢弃（jettison）
+    JITCode* baselineCode() const { return m_baselineCode.get(); }
+    JITCode* optimizedCode() const { return m_optimizedCode.get(); }
+    JITCode* bestJITCode() const { return m_optimizedCode ? m_optimizedCode.get() : m_baselineCode.get(); }
+    void setBaselineCode(std::unique_ptr<JITCode> c);
+    void setOptimizedCode(std::unique_ptr<JITCode> c);
+    // 优化代码推测失败太多次：丢弃它，回到 Baseline 继续收集剖析信息（≈ CodeBlock::jettison）
+    void jettisonOptimizedCode();
+    unsigned osrExitCount = 0;
+    unsigned jettisonCount = 0;
+    const JSValue* constantPtr(int32_t reg) const { return &m_constants[reg - FirstConstantRegisterIndex]; }
     // 本 CodeBlock 每次调用的次数（教学统计）
     uint64_t callCount = 0;
     // 剖析信息的文本转储（mjsc --dump-profile）
@@ -102,6 +112,9 @@ public:
 private:
     int m_executeCounter = 0;
     JITType m_jitType = JITType::InterpreterThunk;
+    std::unique_ptr<JITCode> m_baselineCode;
+    std::unique_ptr<JITCode> m_optimizedCode;
+    std::vector<std::unique_ptr<JITCode>> m_graveyard;
     std::shared_ptr<UnlinkedCodeBlock> m_unlinked;
     std::shared_ptr<FunctionNode> m_owner;
     std::vector<JSValue> m_constants;

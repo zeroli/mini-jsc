@@ -24,3 +24,11 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/shell/main.cpp)
   add_executable(mjsc_shell shell/main.cpp)
   target_link_libraries(mjsc_shell PRIVATE mjsc)
 endif()
+
+# JIT 代码之间的调用在 C++ 栈上递归（见 Interpreter::callFromJIT），需要比默认更大的线程栈
+if(WIN32 AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_link_options(mjsc_tests PRIVATE -Wl,--stack,268435456)
+  if(TARGET mjsc_shell)
+    target_link_options(mjsc_shell PRIVATE -Wl,--stack,268435456)
+  endif()
+endif()

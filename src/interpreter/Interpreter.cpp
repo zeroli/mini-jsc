@@ -6,6 +6,7 @@
 
 #include "bytecode/CodeBlock.h"
 #include "bytecode/InlineCache.h"
+#include "jit/JIT.h"
 #include "runtime/ErrorConstructors.h"
 #include "runtime/JSFunction.h"
 #include "runtime/JSObject.h"
@@ -31,6 +32,17 @@ struct SpRestore {
     JSValue* saved;
     ~SpRestore() { sp = saved; }
 };
+// C++ 递归深度保护（≈ JSC 的 VM::softStackLimit 检查）
+struct NativeDepthGuard {
+    int& depth;
+    NativeDepthGuard(VM& vm, int& d) : depth(d) {
+        if (++depth > Interpreter::kMaxNativeCallDepth) {
+            --depth;
+            throwError(vm, "RangeError", "Maximum call stack size exceeded");
+        }
+    }
+    ~NativeDepthGuard() { --depth; }
+};
 }  // namespace
 
 JSValue Interpreter::executeProgram(CodeBlock* cb) {
@@ -44,7 +56,7 @@ JSValue Interpreter::executeProgram(CodeBlock* cb) {
     fp[CallFrameSlot::argumentCount] = JSValue::int32(1);
     fp[CallFrameSlot::thisArgument] = JSValue::undefined();
     m_sp = fp;
-    return run(fp);
+    return executeFrame(fp);
 }
 
 JSValue Interpreter::callFunction(JSValue callee, JSValue thisValue, const JSValue* args, int argc) {
@@ -70,15 +82,77 @@ JSValue Interpreter::callFunction(JSValue callee, JSValue thisValue, const JSVal
     for (int i = 0; i < slots - 1; ++i)
         fp[CallFrameSlot::firstArgument + i] = i < argc ? args[i] : JSValue::undefined();
     m_sp = fp;
+    NativeDepthGuard guard(m_vm, m_nativeDepth);
+    return executeFrame(fp);
+}
+
+CodeBlock* codeBlockOfFrame(JSValue* fp) { return static_cast<CodeBlock*>(fp[CallFrameSlot::codeBlock].asCell()); }
+
+void annotateExceptionLine(VM& vm, CodeBlock* cb, int bytecodeOffset) {
+    // Error 对象第一次被抛出时记下源码行号（JSC 记录的是完整的调用栈 stack 属性）
+    if (!isErrorInstance(vm, vm.exception)) return;
+    JSObject* e = asObject(vm.exception);
+    JSValue existing;
+    if (!e->getOwn(vm.ident("line"), existing))
+        e->put(vm, vm.ident("line"), JSValue::int32(cb->lineForPC(bytecodeOffset)), DontEnum);
+}
+
+bool Interpreter::checkTierUp(CodeBlock* cb, int weight) {
+    const Options& o = m_vm.options;
+    if (cb->jitType() == JITType::InterpreterThunk) {
+        if (!o.useJIT || !cb->addToCounter(weight, o.baselineThreshold)) return false;
+        cb->resetCounter();
+        cb->setBaselineCode(compileBaseline(m_vm, cb));
+        m_vm.logTierUp("tier-up: " + cb->name() + " LLInt -> Baseline");
+        return true;
+    }
+    return false;
+}
+
+JSValue Interpreter::executeFrame(JSValue* fp) {
+    CodeBlock* cb = codeBlockOfFrame(fp);
+    if (JITCode* code = cb->bestJITCode()) return code->execute(m_vm, fp, 0);
     return run(fp);
 }
 
-void Interpreter::checkTierUp(CodeBlock* cb, int weight) {
-    if (cb->jitType() != JITType::InterpreterThunk || !m_vm.options.useJIT) return;
-    if (!cb->addToCounter(weight, m_vm.options.baselineThreshold)) return;
-    cb->resetCounter();
-    // 第 16 步起在这里编译 Baseline 代码；本步只记录“该升级了”的事件
-    m_vm.logTierUp("tier-up: " + cb->name() + " LLInt -> Baseline");
+JSValue* Interpreter::arityFixup(JSValue* newFp, int argc, CodeBlock* calleeCB) {
+    int missing = calleeCB->numParameters() - argc;
+    if (missing <= 0) return newFp;
+    if (newFp - missing - calleeCB->numCalleeLocals() < begin())
+        throwError(m_vm, "RangeError", "Maximum call stack size exceeded");
+    for (int i = 0; i < CallFrameHeaderSize + argc; ++i) newFp[i - missing] = newFp[i];
+    newFp -= missing;
+    for (int i = argc; i < calleeCB->numParameters(); ++i) newFp[CallFrameSlot::thisArgument + i] = JSValue::undefined();
+    return newFp;
+}
+
+JSValue Interpreter::callFromJIT(JSValue* fp, CodeBlock* cb, JSValue calleeV, int argc, int frameOffset, bool isConstruct) {
+    VM& vm = m_vm;
+    JSValue* newFp = fp + frameOffset;
+    if (!isFunction(calleeV))
+        throwError(vm, "TypeError", toString(vm, calleeV) + (isConstruct ? " is not a constructor" : " is not a function"));
+    JSFunction* f = asFunction(calleeV);
+    if (isConstruct) newFp[CallFrameSlot::thisArgument] = JSValue::cell(createThisForConstruct(vm, calleeV));
+    if (f->isNative()) {
+        JSValue r = f->native()(vm, newFp[CallFrameSlot::thisArgument], newFp + CallFrameSlot::firstArgument, argc - 1);
+        if (isConstruct && !isObject(r)) r = newFp[CallFrameSlot::thisArgument];
+        return r;
+    }
+    CodeBlock* calleeCB = f->executable()->codeBlock(vm);
+    newFp = arityFixup(newFp, argc, calleeCB);
+    newFp[CallFrameSlot::callerFrame] = JSValue::int32(static_cast<int32_t>(fp - begin()));
+    newFp[CallFrameSlot::returnPC] = JSValue::int32(-1);  // 被调者是入口帧：返回时直接回到这里的 C++
+    newFp[CallFrameSlot::codeBlock] = JSValue::cell(calleeCB);
+    newFp[CallFrameSlot::callee] = calleeV;
+    newFp[CallFrameSlot::argumentCount] = JSValue::int32(argc);
+    JSValue r;
+    {
+        NativeDepthGuard guard(vm, m_nativeDepth);
+        r = executeFrame(newFp);
+    }
+    m_sp = fp - cb->numCalleeLocals();
+    if (isConstruct && !isObject(r)) r = newFp[CallFrameSlot::thisArgument];
+    return r;
 }
 
 // ---- 指令分派辅助宏 ----
@@ -109,6 +183,9 @@ JSValue Interpreter::run(JSValue* fp) {
     CodeBlock* cb = codeBlockOf(fp);
     const int32_t* ins = cb->instructions();
     int pc = 0;
+    JSValue result;
+    // OSR entry 进入的 JIT 代码抛出了未捕获异常：本帧已死，展开时应直接从调用者开始找处理器
+    bool frameIsDead = false;
 
     for (;;) {
         try {
@@ -121,7 +198,16 @@ JSValue Interpreter::run(JSValue* fp) {
                     for (JSValue* p = low; p < fp; ++p) *p = JSValue::undefined();
                     m_sp = low;
                     cb->callCount++;
-                    checkTierUp(cb, vm.options.entryWeight);
+                    // 刚升级到 JIT：从函数开头切换到 JIT 代码执行本帧（重新执行 enter 无副作用）
+                    if (checkTierUp(cb, vm.options.entryWeight) && cb->bestJITCode()->canEnterAt(0)) {
+                        try {
+                            result = cb->bestJITCode()->execute(vm, fp, 0);
+                        } catch (const JSException&) {
+                            frameIsDead = true;
+                            throw;
+                        }
+                        goto doReturn;
+                    }
                     NEXT(enter);
                 }
                 case OpcodeID::op_mov: REG(1) = GET(2); NEXT(mov);
@@ -247,11 +333,22 @@ JSValue Interpreter::run(JSValue* fp) {
                     if (!toBoolean(GET(1))) { JUMP(2); }
                     NEXT(jfalse);
                 case OpcodeID::op_loop_hint:
-                    checkTierUp(cb, vm.options.loopWeight);
+                    // OSR entry：长时间运行的循环直接在循环头切换到 JIT 代码，不必等函数下次被调用
+                    if (checkTierUp(cb, vm.options.loopWeight) && cb->bestJITCode()->canEnterAt(pc)) {
+                        vm.logTierUp("osr-entry: " + cb->name() + " at bc#" + std::to_string(pc));
+                        try {
+                            result = cb->bestJITCode()->execute(vm, fp, pc);
+                        } catch (const JSException&) {
+                            frameIsDead = true;
+                            throw;
+                        }
+                        goto doReturn;
+                    }
                     NEXT(loop_hint);
                 case OpcodeID::op_end:
                 case OpcodeID::op_ret: {
-                    JSValue result = GET(1);
+                    result = GET(1);
+                doReturn:
                     // 入口帧：返回到 C++ 调用者
                     if (fp[CallFrameSlot::returnPC].asInt32() == -1) return result;
                     // 普通帧：弹出本帧，回到调用者的 call 指令，把结果写进它的 dst
@@ -278,6 +375,12 @@ JSValue Interpreter::run(JSValue* fp) {
                     if (!isFunction(calleeV))
                         throwError(vm, "TypeError", toString(vm, calleeV) + (isConstruct ? " is not a constructor" : " is not a function"));
                     JSFunction* f = asFunction(calleeV);
+                    // 被调者已有 JIT 代码：交给 callFromJIT（在 C++ 栈上递归执行，返回后回到这里）
+                    if (!f->isNative() && f->executable()->codeBlock(vm)->bestJITCode()) {
+                        REG(1) = callFromJIT(fp, cb, calleeV, argc, OPERAND(4), isConstruct);
+                        PROFILE_RESULT(5);
+                        NEXT(call);
+                    }
                     if (isConstruct) newFp[CallFrameSlot::thisArgument] = JSValue::cell(createThisForConstruct(vm, calleeV));
                     if (f->isNative()) {
                         JSValue r = f->native()(vm, newFp[CallFrameSlot::thisArgument],
@@ -288,16 +391,7 @@ JSValue Interpreter::run(JSValue* fp) {
                         NEXT(call);
                     }
                     CodeBlock* calleeCB = f->executable()->codeBlock(vm);
-                    // 参数不足（arity fixup）：把帧整体下移，空出的参数槽补 undefined
-                    int missing = calleeCB->numParameters() - argc;
-                    if (missing > 0) {
-                        if (newFp - missing - calleeCB->numCalleeLocals() < begin())
-                            throwError(vm, "RangeError", "Maximum call stack size exceeded");
-                        for (int i = 0; i < CallFrameHeaderSize + argc; ++i) newFp[i - missing] = newFp[i];
-                        newFp -= missing;
-                        for (int i = argc; i < calleeCB->numParameters(); ++i)
-                            newFp[CallFrameSlot::thisArgument + i] = JSValue::undefined();
-                    }
+                    newFp = arityFixup(newFp, argc, calleeCB);
                     newFp[CallFrameSlot::callerFrame] = JSValue::int32(static_cast<int32_t>(fp - begin()));
                     newFp[CallFrameSlot::returnPC] = JSValue::int32(pc);
                     newFp[CallFrameSlot::codeBlock] = JSValue::cell(calleeCB);
@@ -411,13 +505,16 @@ JSValue Interpreter::run(JSValue* fp) {
                 }
             }
         } catch (const JSException&) {
-            // Error 对象第一次被抛出时记下源码行号（JSC 记录的是完整的调用栈 stack 属性）
-            if (isErrorInstance(vm, vm.exception)) {
-                JSObject* e = asObject(vm.exception);
-                JSValue existing;
-                if (!e->getOwn(vm.ident("line"), existing))
-                    e->put(vm, vm.ident("line"), JSValue::int32(cb->lineForPC(pc)), DontEnum);
+            if (frameIsDead) {
+                // JIT 代码已经在本帧内处理过（或确认没有）异常处理器：直接弹出本帧
+                frameIsDead = false;
+                if (fp[CallFrameSlot::returnPC].asInt32() == -1) throw;
+                pc = fp[CallFrameSlot::returnPC].asInt32();
+                fp = begin() + fp[CallFrameSlot::callerFrame].asInt32();
+                cb = codeBlockOf(fp);
+                ins = cb->instructions();
             }
+            annotateExceptionLine(vm, cb, pc);
             // 逐帧展开：在当前帧找覆盖 pc 的处理器；找不到就弹出本帧，到调用者的 call 指令处继续找，
             // 直到入口帧（再交给 C++ 调用者）
             for (;;) {
