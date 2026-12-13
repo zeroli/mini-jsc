@@ -120,6 +120,14 @@ public:
 
     const HeapStats& stats() const { return m_stats; }
     size_t liveCellCount();  // 会先 sweepAll
+    // 遍历所有已分配的 cell（先 sweepAll，只剩存活或新分配的对象）。shell 的 --dump-* 用它找 CodeBlock
+    template <class F>
+    void forEachLiveCell(F f) {
+        sweepAll();
+        for (auto& a : m_allocators)
+            for (auto* b : a.blocks) b->forEachAllocatedCell(f);
+        for (auto* p : m_precise) f(p->cell());
+    }
     // gcStressInterval>0 时，每分配这么多次就强制 GC，用来暴露根集合遗漏的 bug
     size_t gcStressInterval = 0;
     size_t minHeapBytes = 1 << 20;
