@@ -20,6 +20,7 @@ VM::VM() {
         v.append(nullPrototypeObjectStructure);
         v.append(arrayStructure);
         v.append(functionStructure);
+        v.append(objectPrototype);
         v.append(globalObject);
         v.append(exception);
         for (auto& e : m_structureCache) {

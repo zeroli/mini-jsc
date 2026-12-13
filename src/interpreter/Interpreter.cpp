@@ -222,25 +222,34 @@ JSValue Interpreter::run(JSValue* fp) {
                     // 入口帧：返回到 C++ 调用者
                     if (fp[CallFrameSlot::returnPC].asInt32() == -1) return result;
                     // 普通帧：弹出本帧，回到调用者的 call 指令，把结果写进它的 dst
+                    JSValue thisV = fp[CallFrameSlot::thisArgument];
                     pc = fp[CallFrameSlot::returnPC].asInt32();
                     fp = begin() + fp[CallFrameSlot::callerFrame].asInt32();
                     cb = codeBlockOf(fp);
                     ins = cb->instructions();
                     m_sp = fp - cb->numCalleeLocals();
+                    // new F()：构造函数没有返回对象时，结果是新建的 this
+                    if (static_cast<OpcodeID>(ins[pc]) == OpcodeID::op_construct && !isObject(result)) result = thisV;
                     REG(1) = result;
                     NEXT(call);
                 }
 
-                // ---------------- 函数调用与闭包（第 11 步）----------------
-                case OpcodeID::op_call: {
+                // ---------------- 函数调用与闭包（第 11 步）、构造（第 12 步）----------------
+                case OpcodeID::op_call:
+                case OpcodeID::op_construct: {
+                    bool isConstruct = static_cast<OpcodeID>(ins[pc]) == OpcodeID::op_construct;
                     JSValue calleeV = GET(2);
                     int argc = OPERAND(3);  // 含 this
                     JSValue* newFp = fp + OPERAND(4);
-                    if (!isFunction(calleeV)) throwError(vm, "TypeError", toString(vm, calleeV) + " is not a function");
+                    if (!isFunction(calleeV))
+                        throwError(vm, "TypeError", toString(vm, calleeV) + (isConstruct ? " is not a constructor" : " is not a function"));
                     JSFunction* f = asFunction(calleeV);
+                    if (isConstruct) newFp[CallFrameSlot::thisArgument] = JSValue::cell(createThisForConstruct(vm, calleeV));
                     if (f->isNative()) {
-                        REG(1) = f->native()(vm, newFp[CallFrameSlot::thisArgument],
-                                             newFp + CallFrameSlot::firstArgument, argc - 1);
+                        JSValue r = f->native()(vm, newFp[CallFrameSlot::thisArgument],
+                                                newFp + CallFrameSlot::firstArgument, argc - 1);
+                        if (isConstruct && !isObject(r)) r = newFp[CallFrameSlot::thisArgument];
+                        REG(1) = r;
                         NEXT(call);
                     }
                     CodeBlock* calleeCB = f->executable()->codeBlock(vm);
@@ -296,8 +305,7 @@ JSValue Interpreter::run(JSValue* fp) {
 
                 // ---------------- 对象与属性访问（第 10 步加入内联缓存）----------------
                 case OpcodeID::op_new_object:
-                    // 第 14 步之前还没有 Object.prototype，用原型为 null 的初始 Structure
-                    REG(1) = JSValue::cell(JSObject::create(vm, vm.emptyStructureForPrototype(JSValue::null())));
+                    REG(1) = JSValue::cell(constructEmptyObject(vm));
                     NEXT(new_object);
                 case OpcodeID::op_new_array: {
                     int count = OPERAND(3);
@@ -320,6 +328,8 @@ JSValue Interpreter::run(JSValue* fp) {
                 case OpcodeID::op_del_by_val:
                     REG(1) = JSValue::boolean(deleteByVal(vm, GET(2), GET(3)));
                     NEXT(del_by_val);
+                case OpcodeID::op_instanceof: REG(1) = JSValue::boolean(jsInstanceOf(vm, GET(2), GET(3))); NEXT(instanceof);
+                case OpcodeID::op_in_: REG(1) = JSValue::boolean(jsIn(vm, GET(2), GET(3))); NEXT(in_);
 
                 // ---------------- 全局变量 ----------------
                 case OpcodeID::op_get_global:

@@ -4,6 +4,7 @@
 #include "bytecode/CodeBlock.h"
 #include "heap/Heap.h"
 #include "parser/Nodes.h"
+#include "runtime/Operations.h"
 #include "runtime/VM.h"
 
 namespace JSC {
@@ -52,6 +53,11 @@ JSFunction* JSFunction::create(VM& vm, FunctionExecutable* e, JSValue scope) {
     JSFunction* f = allocateCell<JSFunction>(vm, vm.functionStructure);
     f->m_executable = e;
     f->m_scope = scope;
+    // 每个普通函数都可以作构造函数：F.prototype = { constructor: F }。
+    // （JSC 会惰性创建 prototype 对象以节省内存，这里为简单起见立即创建）
+    JSObject* proto = constructEmptyObject(vm);
+    proto->put(vm, vm.ident("constructor"), JSValue::cell(f), DontEnum);
+    f->put(vm, vm.ident("prototype"), JSValue::cell(proto), DontEnum);
     return f;
 }
 

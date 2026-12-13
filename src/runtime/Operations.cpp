@@ -220,6 +220,41 @@ bool deleteById(VM& vm, JSValue base, Identifier name) {
 
 bool deleteByVal(VM& vm, JSValue base, JSValue key) { return deleteById(vm, base, toPropertyKey(vm, key)); }
 
+// ------------------------------------------------------------------ 构造与原型
+
+JSObject* constructEmptyObject(VM& vm) {
+    return JSObject::create(vm, vm.emptyStructureForPrototype(vm.objectPrototype));
+}
+
+JSObject* createThisForConstruct(VM& vm, JSValue callee) {
+    JSValue proto = getById(vm, callee, vm.ident("prototype"));
+    if (!isObject(proto)) proto = vm.objectPrototype;
+    return JSObject::create(vm, vm.emptyStructureForPrototype(proto));
+}
+
+bool jsInstanceOf(VM& vm, JSValue value, JSValue constructor) {
+    if (!constructor.isCell() || !constructor.asCell()->isFunction())
+        throwError(vm, "TypeError", "Right-hand side of 'instanceof' is not callable");
+    if (!isObject(value)) return false;
+    JSValue proto = getById(vm, constructor, vm.ident("prototype"));
+    if (!isObject(proto)) throwError(vm, "TypeError", "Function has non-object prototype in instanceof check");
+    for (JSValue p = asObject(value)->prototype(); isObject(p); p = asObject(p)->prototype())
+        if (p == proto) return true;
+    return false;
+}
+
+bool jsIn(VM& vm, JSValue key, JSValue object) {
+    if (!isObject(object))
+        throwError(vm, "TypeError",
+                   "Cannot use 'in' operator to search for '" + toString(vm, key) + "' in " + toString(vm, object));
+    JSObject* o = asObject(object);
+    Identifier name = toPropertyKey(vm, key);
+    uint32_t i;
+    if (parseArrayIndex(name.string(), i)) return !o->getIndexWithProto(vm, i).isEmpty();
+    if (isArray(object) && name.string() == "length") return true;
+    return o->hasProperty(vm, name);
+}
+
 void throwException(VM& vm, JSValue value) {
     vm.exception = value;
     throw JSException{};

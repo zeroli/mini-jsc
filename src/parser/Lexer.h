@@ -10,7 +10,7 @@ enum class Tok {
     End, Number, String, Identifier,
     // 关键字
     Var, Let, Const, Function, Return, If, Else, While, Do, For, Break, Continue,
-    True, False, Null, Undefined, This, New, Typeof, Delete, Throw, Try, Catch, Finally,
+    True, False, Null, Undefined, This, New, Typeof, Delete, Instanceof, In, Throw, Try, Catch, Finally,
     // 标点与运算符
     LParen, RParen, LBrace, RBrace, LBracket, RBracket, Comma, Semicolon, Colon, Dot, Question,
     Plus, Minus, Star, Slash, Percent, PlusPlus, MinusMinus,

@@ -43,6 +43,17 @@ bool deleteByVal(VM& vm, JSValue base, JSValue key);
 // 把属性键转换为 Identifier（ToPropertyKey）
 Identifier toPropertyKey(VM& vm, JSValue key);
 
+// ---- 构造与原型（第 12 步）----
+class JSObject;
+// 新建一个普通空对象（原型为 Object.prototype；第 14 步之前为 null）
+JSObject* constructEmptyObject(VM& vm);
+// new F(...) 时 this 的原型：F.prototype 是对象就用它，否则用 Object.prototype
+JSObject* createThisForConstruct(VM& vm, JSValue callee);
+// a instanceof F（OrdinaryHasInstance：沿 a 的原型链找 F.prototype）
+bool jsInstanceOf(VM& vm, JSValue value, JSValue constructor);
+// key in obj
+bool jsIn(VM& vm, JSValue key, JSValue object);
+
 // 抛出 JS 异常：把异常值存入 vm.exception，再抛出 C++ 的 JSException 作为“信号”。
 // 第 13 步之前异常值是 "Kind: message" 字符串，第 13 步换成真正的 Error 对象。
 [[noreturn]] void throwError(VM& vm, const char* kind, const std::string& message);

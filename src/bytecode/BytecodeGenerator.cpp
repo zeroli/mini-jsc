@@ -310,6 +310,8 @@ void BytecodeGenerator::emitBinaryOp(Tok op, int32_t d, int32_t l, int32_t r) {
     case Tok::LessEq: emit(OpcodeID::op_lesseq, {d, l, r}); break;
     case Tok::Greater: emit(OpcodeID::op_greater, {d, l, r}); break;
     case Tok::GreaterEq: emit(OpcodeID::op_greatereq, {d, l, r}); break;
+    case Tok::Instanceof: emit(OpcodeID::op_instanceof, {d, l, r}); break;
+    case Tok::In: emit(OpcodeID::op_in_, {d, l, r}); break;
     default: throw SyntaxError("unsupported binary operator");
     }
 }

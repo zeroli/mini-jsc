@@ -14,7 +14,8 @@ static const std::unordered_map<std::string, Tok>& keywords() {
         {"do", Tok::Do}, {"for", Tok::For}, {"break", Tok::Break}, {"continue", Tok::Continue},
         {"true", Tok::True}, {"false", Tok::False}, {"null", Tok::Null},
         {"undefined", Tok::Undefined}, {"this", Tok::This}, {"new", Tok::New},
-        {"typeof", Tok::Typeof}, {"delete", Tok::Delete}, {"throw", Tok::Throw}, {"try", Tok::Try},
+        {"typeof", Tok::Typeof}, {"delete", Tok::Delete}, {"instanceof", Tok::Instanceof}, {"in", Tok::In},
+        {"throw", Tok::Throw}, {"try", Tok::Try},
         {"catch", Tok::Catch}, {"finally", Tok::Finally},
     };
     return k;

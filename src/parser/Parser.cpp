@@ -241,7 +241,8 @@ static int precedence(Tok t) {
     case Tok::BitXor: return 4;
     case Tok::BitAnd: return 5;
     case Tok::Eq: case Tok::NotEq: case Tok::StrictEq: case Tok::StrictNotEq: return 6;
-    case Tok::Less: case Tok::LessEq: case Tok::Greater: case Tok::GreaterEq: return 7;
+    case Tok::Less: case Tok::LessEq: case Tok::Greater: case Tok::GreaterEq:
+    case Tok::Instanceof: case Tok::In: return 7;
     case Tok::Shl: case Tok::Shr: case Tok::UShr: return 8;
     case Tok::Plus: case Tok::Minus: return 9;
     case Tok::Star: case Tok::Slash: case Tok::Percent: return 10;
@@ -413,6 +414,7 @@ static const char* opText(Tok t) {
     case Tok::Not: return "!"; case Tok::BitAnd: return "&"; case Tok::BitOr: return "|";
     case Tok::BitXor: return "^"; case Tok::BitNot: return "~"; case Tok::Shl: return "<<";
     case Tok::Shr: return ">>"; case Tok::UShr: return ">>>"; case Tok::Typeof: return "typeof"; case Tok::Delete: return "delete";
+    case Tok::Instanceof: return "instanceof"; case Tok::In: return "in";
     case Tok::Assign: return "="; case Tok::PlusAssign: return "+="; case Tok::MinusAssign: return "-=";
     case Tok::StarAssign: return "*="; case Tok::SlashAssign: return "/="; case Tok::PercentAssign: return "%=";
     default: return "?";
