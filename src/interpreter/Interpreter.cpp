@@ -1,10 +1,12 @@
 #include "interpreter/Interpreter.h"
 
+#include <algorithm>
 #include <cmath>
 #include <string>
 
 #include "bytecode/CodeBlock.h"
 #include "bytecode/InlineCache.h"
+#include "runtime/JSFunction.h"
 #include "runtime/JSObject.h"
 #include "runtime/Operations.h"
 #include "runtime/VM.h"
@@ -40,6 +42,27 @@ JSValue Interpreter::executeProgram(CodeBlock* cb) {
     fp[CallFrameSlot::callee] = JSValue::undefined();
     fp[CallFrameSlot::argumentCount] = JSValue::int32(1);
     fp[CallFrameSlot::thisArgument] = JSValue::undefined();
+    m_sp = fp;
+    return run(fp);
+}
+
+JSValue Interpreter::callFunction(JSValue callee, JSValue thisValue, const JSValue* args, int argc) {
+    if (!isFunction(callee)) throwError(m_vm, "TypeError", toString(m_vm, callee) + " is not a function");
+    JSFunction* f = asFunction(callee);
+    if (f->isNative()) return f->native()(m_vm, thisValue, args, argc);
+    CodeBlock* cb = f->executable()->codeBlock(m_vm);
+    SpRestore restore{m_sp, m_sp};
+    int slots = std::max(argc + 1, cb->numParameters());
+    JSValue* fp = m_sp - (CallFrameHeaderSize + slots);
+    if (fp - cb->numCalleeLocals() < begin()) throwError(m_vm, "RangeError", "Maximum call stack size exceeded");
+    fp[CallFrameSlot::callerFrame] = JSValue::int32(static_cast<int32_t>(m_sp - begin()));
+    fp[CallFrameSlot::returnPC] = JSValue::int32(-1);
+    fp[CallFrameSlot::codeBlock] = JSValue::cell(cb);
+    fp[CallFrameSlot::callee] = callee;
+    fp[CallFrameSlot::argumentCount] = JSValue::int32(argc + 1);
+    fp[CallFrameSlot::thisArgument] = thisValue;
+    for (int i = 0; i < slots - 1; ++i)
+        fp[CallFrameSlot::firstArgument + i] = i < argc ? args[i] : JSValue::undefined();
     m_sp = fp;
     return run(fp);
 }
@@ -196,9 +219,79 @@ JSValue Interpreter::run(JSValue* fp) {
                 case OpcodeID::op_end:
                 case OpcodeID::op_ret: {
                     JSValue result = GET(1);
-                    // 入口帧：返回到 C++ 调用者（第 11 步加入 JS→JS 调用后，非入口帧在这里弹栈）
+                    // 入口帧：返回到 C++ 调用者
                     if (fp[CallFrameSlot::returnPC].asInt32() == -1) return result;
-                    throwError(vm, "InternalError", "return to JS caller not supported yet");
+                    // 普通帧：弹出本帧，回到调用者的 call 指令，把结果写进它的 dst
+                    pc = fp[CallFrameSlot::returnPC].asInt32();
+                    fp = begin() + fp[CallFrameSlot::callerFrame].asInt32();
+                    cb = codeBlockOf(fp);
+                    ins = cb->instructions();
+                    m_sp = fp - cb->numCalleeLocals();
+                    REG(1) = result;
+                    NEXT(call);
+                }
+
+                // ---------------- 函数调用与闭包（第 11 步）----------------
+                case OpcodeID::op_call: {
+                    JSValue calleeV = GET(2);
+                    int argc = OPERAND(3);  // 含 this
+                    JSValue* newFp = fp + OPERAND(4);
+                    if (!isFunction(calleeV)) throwError(vm, "TypeError", toString(vm, calleeV) + " is not a function");
+                    JSFunction* f = asFunction(calleeV);
+                    if (f->isNative()) {
+                        REG(1) = f->native()(vm, newFp[CallFrameSlot::thisArgument],
+                                             newFp + CallFrameSlot::firstArgument, argc - 1);
+                        NEXT(call);
+                    }
+                    CodeBlock* calleeCB = f->executable()->codeBlock(vm);
+                    // 参数不足（arity fixup）：把帧整体下移，空出的参数槽补 undefined
+                    int missing = calleeCB->numParameters() - argc;
+                    if (missing > 0) {
+                        if (newFp - missing - calleeCB->numCalleeLocals() < begin())
+                            throwError(vm, "RangeError", "Maximum call stack size exceeded");
+                        for (int i = 0; i < CallFrameHeaderSize + argc; ++i) newFp[i - missing] = newFp[i];
+                        newFp -= missing;
+                        for (int i = argc; i < calleeCB->numParameters(); ++i)
+                            newFp[CallFrameSlot::thisArgument + i] = JSValue::undefined();
+                    }
+                    newFp[CallFrameSlot::callerFrame] = JSValue::int32(static_cast<int32_t>(fp - begin()));
+                    newFp[CallFrameSlot::returnPC] = JSValue::int32(pc);
+                    newFp[CallFrameSlot::codeBlock] = JSValue::cell(calleeCB);
+                    newFp[CallFrameSlot::callee] = calleeV;
+                    newFp[CallFrameSlot::argumentCount] = JSValue::int32(argc);
+                    // 不递归 C++：只切换 fp/cb/pc，继续同一个分派循环
+                    fp = newFp;
+                    cb = calleeCB;
+                    ins = cb->instructions();
+                    pc = 0;
+                    break;
+                }
+                case OpcodeID::op_new_func:
+                    REG(1) = JSValue::cell(JSFunction::create(vm, cb->functionDecl(OPERAND(3)), GET(2)));
+                    NEXT(new_func);
+                case OpcodeID::op_get_scope: {
+                    JSValue c = fp[CallFrameSlot::callee];
+                    REG(1) = isFunction(c) ? asFunction(c)->scope() : JSValue::undefined();
+                    NEXT(get_scope);
+                }
+                case OpcodeID::op_create_lexical_environment:
+                    REG(1) = JSValue::cell(JSLexicalEnvironment::create(vm, GET(2), OPERAND(3)));
+                    NEXT(create_lexical_environment);
+                case OpcodeID::op_resolve_scope: {
+                    JSValue s = GET(2);
+                    for (int i = 0; i < OPERAND(3); ++i) s = static_cast<JSLexicalEnvironment*>(s.asCell())->parent();
+                    REG(1) = s;
+                    NEXT(resolve_scope);
+                }
+                case OpcodeID::op_get_closure_var:
+                    REG(1) = static_cast<JSLexicalEnvironment*>(GET(2).asCell())->slot(OPERAND(3));
+                    NEXT(get_closure_var);
+                case OpcodeID::op_put_closure_var: {
+                    auto* env = static_cast<JSLexicalEnvironment*>(GET(1).asCell());
+                    JSValue v = GET(3);
+                    env->slot(OPERAND(2)) = v;
+                    vm.heap.writeBarrier(env, v);
+                    NEXT(put_closure_var);
                 }
 
                 // ---------------- 对象与属性访问（第 10 步加入内联缓存）----------------
@@ -258,11 +351,21 @@ JSValue Interpreter::run(JSValue* fp) {
                 }
             }
         } catch (const JSException&) {
-            // 在当前帧的异常处理表中查找覆盖 pc 的处理器（第 11 步起还会逐帧向外展开）
-            int target = cb->handlerFor(pc);
-            if (target < 0) throw;
-            pc = target;
-            m_sp = fp - cb->numCalleeLocals();
+            // 逐帧展开：在当前帧找覆盖 pc 的处理器；找不到就弹出本帧，到调用者的 call 指令处继续找，
+            // 直到入口帧（再交给 C++ 调用者）
+            for (;;) {
+                int target = cb->handlerFor(pc);
+                if (target >= 0) {
+                    pc = target;
+                    m_sp = fp - cb->numCalleeLocals();
+                    break;
+                }
+                if (fp[CallFrameSlot::returnPC].asInt32() == -1) throw;
+                pc = fp[CallFrameSlot::returnPC].asInt32();
+                fp = begin() + fp[CallFrameSlot::callerFrame].asInt32();
+                cb = codeBlockOf(fp);
+                ins = cb->instructions();
+            }
         }
     }
 }

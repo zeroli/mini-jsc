@@ -19,18 +19,19 @@ namespace JSC {
 
 class BytecodeGenerator {
 public:
-    // 为一个函数（或程序）生成字节码
-    static std::shared_ptr<UnlinkedCodeBlock> generate(const FunctionNode& fn);
+    // 为一个函数（或程序）生成字节码。outerScopes：外层函数的闭包作用域链（由内向外）
+    static std::shared_ptr<UnlinkedCodeBlock> generate(const FunctionNode& fn,
+                                                       const std::vector<std::map<std::string, int>>& outerScopes = {});
 
 private:
-    explicit BytecodeGenerator(const FunctionNode& fn);
+    BytecodeGenerator(const FunctionNode& fn, const std::vector<std::map<std::string, int>>& outerScopes);
     void generateBody();
 
     static constexpr int32_t kAnyReg = INT32_MIN;
 
     // ---------------- 变量解析 ----------------
     struct VarLocation {
-        enum Kind { Local, Closure, Global } kind = Global;
+        enum Kind { Local, Closure, Callee, Global } kind = Global;
         int32_t reg = 0;    // Local：寄存器
         int depth = 0;      // Closure：从当前作用域向外几层
         int index = 0;      // Closure：作用域中的槽位
@@ -110,7 +111,8 @@ private:
     std::vector<std::map<std::string, int>> m_outerScopes;  // 外层函数的闭包槽位（第 11 步）
     int m_numTemps = 0;
     int32_t m_completion = 0;  // 程序的完成值寄存器
-    int32_t m_scopeReg = 0;
+    int32_t m_scopeReg = kAnyReg;  // kAnyReg：本函数不需要作用域寄存器
+    int32_t scopeOperand() { return m_scopeReg == kAnyReg ? constant({ConstantValue::Undefined}) : m_scopeReg; }
     std::vector<ControlContext> m_controlStack;
     std::vector<Region> m_regions;
     std::vector<HandlerInfo> m_pendingHandlers;

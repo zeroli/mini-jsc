@@ -27,6 +27,8 @@ public:
     // 以 this=undefined 执行一个程序级 CodeBlock，返回完成值。
     // JS 异常以 JSException 抛出，异常值在 vm.exception 中。
     JSValue executeProgram(CodeBlock* cb);
+    // 从 C++ 调用函数（原生或 JS）：在 m_sp 之下建一个入口帧再进入 run()
+    JSValue callFunction(JSValue callee, JSValue thisValue, const JSValue* args, int argc);
 
     static constexpr size_t kRegisterFileSlots = 1 << 20;  // 8MB
     // 当前使用中的最低槽位（GC 从这里扫描到寄存器文件顶部）

@@ -395,7 +395,11 @@ NodePtr Parser::primary() {
     return n;
 }
 
-std::shared_ptr<FunctionNode> parse(const std::string& src) { return Parser(src).parseProgram(); }
+std::shared_ptr<FunctionNode> parse(const std::string& src) {
+    auto program = Parser(src).parseProgram();
+    analyzeClosures(*program);
+    return program;
+}
 
 // ---------------------------------------------------------------- AST dump
 

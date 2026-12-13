@@ -5,36 +5,68 @@
 
 namespace JSC {
 
-std::shared_ptr<UnlinkedCodeBlock> BytecodeGenerator::generate(const FunctionNode& fn) {
-    BytecodeGenerator g(fn);
+std::shared_ptr<UnlinkedCodeBlock> BytecodeGenerator::generate(const FunctionNode& fn,
+                                                               const std::vector<std::map<std::string, int>>& outerScopes) {
+    BytecodeGenerator g(fn, outerScopes);
     g.generateBody();
     return g.m_cb;
 }
 
-BytecodeGenerator::BytecodeGenerator(const FunctionNode& fn) : m_fn(fn), m_cb(std::make_shared<UnlinkedCodeBlock>()) {
+BytecodeGenerator::BytecodeGenerator(const FunctionNode& fn, const std::vector<std::map<std::string, int>>& outerScopes)
+    : m_fn(fn), m_cb(std::make_shared<UnlinkedCodeBlock>()), m_outerScopes(outerScopes) {
     m_cb->name = fn.name.empty() ? "<anonymous>" : fn.name;
     m_cb->isProgram = fn.isProgram;
     m_cb->numParameters = static_cast<int>(fn.params.size()) + 1;
     analyzeScopes();
 }
 
-// 变量分配：参数 → 参数寄存器；函数内 var → 局部寄存器；程序顶层 var → 全局对象属性
+// 变量分配：
+//   程序顶层 var → 全局对象属性
+//   函数内未被捕获的参数/var → 寄存器；被捕获的 → 本函数的 JSLexicalEnvironment 槽位
 void BytecodeGenerator::analyzeScopes() {
     if (m_fn.isProgram) {
         m_completion = virtualRegisterForLocal(0);
         m_cb->localNames.push_back("<completion>");
         m_cb->numVars = 1;
+        m_scopeReg = kAnyReg;  // 顶层函数不捕获任何作用域：new_func 时用 undefined 常量
     } else {
-        for (size_t i = 0; i < m_fn.params.size(); ++i)
+        auto isCaptured = [&](const std::string& n) {
+            return std::find(m_fn.captured.begin(), m_fn.captured.end(), n) != m_fn.captured.end();
+        };
+        int slots = 0;
+        for (size_t i = 0; i < m_fn.params.size(); ++i) {
             m_locals[m_fn.params[i]] = virtualRegisterForArgument(static_cast<int>(i) + 1);
+            if (isCaptured(m_fn.params[i])) m_closureSlots[m_fn.params[i]] = slots++;
+        }
         int n = 0;
         for (auto& v : m_fn.vars) {
-            if (m_locals.count(v)) continue;
+            if (m_locals.count(v) || m_closureSlots.count(v)) continue;
+            if (isCaptured(v)) {
+                m_closureSlots[v] = slots++;
+                continue;
+            }
             m_locals[v] = virtualRegisterForLocal(n++);
             m_cb->localNames.push_back(v);
         }
+        // 被捕获的参数只通过作用域对象访问（入口处从参数寄存器拷贝进去）
+        for (auto& c : m_closureSlots) m_locals.erase(c.first);
+        m_cb->numClosureVars = slots;
+        m_cb->needsLexicalEnvironment = slots > 0;
+        // 只有真正用到作用域的函数才分配 <scope> 寄存器：有自己的作用域对象、
+        // 要创建内层函数、或者引用了外层函数的变量
+        bool usesOuter = false;
+        for (auto& v : m_fn.freeVars)
+            for (auto& s : m_outerScopes)
+                if (s.count(v)) usesOuter = true;
+        if (slots > 0 || m_fn.hasInnerFunctions || usesOuter) {
+            m_scopeReg = virtualRegisterForLocal(n++);
+            m_cb->localNames.push_back("<scope>");
+            m_cb->scopeRegister = m_scopeReg;
+        }
         m_cb->numVars = n;
+        if (slots) m_cb->scopeChain.push_back(m_closureSlots);
     }
+    for (auto& s : m_outerScopes) m_cb->scopeChain.push_back(s);
     m_cb->numCalleeLocals = m_cb->numVars;
 }
 
@@ -44,6 +76,32 @@ BytecodeGenerator::VarLocation BytecodeGenerator::resolve(const std::string& nam
     if (it != m_locals.end()) {
         loc.kind = VarLocation::Local;
         loc.reg = it->second;
+        return loc;
+    }
+    // 沿作用域链查找：scopeChain[0] 是本函数的作用域（若有），之后依次是外层函数。
+    // 函数自身的名字（callee）位于“本函数作用域”与“外层作用域”之间。
+    size_t own = m_cb->needsLexicalEnvironment ? 1 : 0;
+    auto findIn = [&](size_t d) {
+        auto s = m_cb->scopeChain[d].find(name);
+        if (s == m_cb->scopeChain[d].end()) return false;
+        loc.kind = VarLocation::Closure;
+        loc.depth = static_cast<int>(d);
+        loc.index = s->second;
+        return true;
+    };
+    if (own && findIn(0)) return loc;
+    if (!m_fn.isProgram && !m_fn.name.empty() && name == m_fn.name) {
+        loc.kind = VarLocation::Callee;
+        return loc;
+    }
+    for (size_t d = own; d < m_cb->scopeChain.size(); ++d) {
+        auto s = m_cb->scopeChain[d].find(name);
+        if (s != m_cb->scopeChain[d].end()) {
+            loc.kind = VarLocation::Closure;
+            loc.depth = static_cast<int>(d);
+            loc.index = s->second;
+            return loc;
+        }
     }
     return loc;
 }
@@ -126,11 +184,11 @@ void BytecodeGenerator::emitFunctionDecls() {
         int idx = functionIndex(f);
         VarLocation loc = resolve(f->name);
         if (loc.kind == VarLocation::Local) {
-            emit(OpcodeID::op_new_func, {loc.reg, idx});
+            emit(OpcodeID::op_new_func, {loc.reg, scopeOperand(), idx});
         } else {
             TempScope ts(*this);
             int32_t t = newTemporary();
-            emit(OpcodeID::op_new_func, {t, idx});
+            emit(OpcodeID::op_new_func, {t, scopeOperand(), idx});
             emitStoreVar(f->name, t);
         }
     }
@@ -139,6 +197,19 @@ void BytecodeGenerator::emitFunctionDecls() {
 void BytecodeGenerator::generateBody() {
     m_currentLine = m_fn.line;
     emit(OpcodeID::op_enter, {});
+    if (m_scopeReg != kAnyReg) {
+        // 序言：取出 callee 捕获的作用域；若本函数有被捕获变量，再建一个新作用域对象
+        emit(OpcodeID::op_get_scope, {m_scopeReg});
+        if (m_cb->needsLexicalEnvironment) {
+            emit(OpcodeID::op_create_lexical_environment, {m_scopeReg, m_scopeReg, m_cb->numClosureVars});
+            for (size_t i = 0; i < m_fn.params.size(); ++i) {
+                auto c = m_closureSlots.find(m_fn.params[i]);
+                if (c != m_closureSlots.end())
+                    emit(OpcodeID::op_put_closure_var,
+                         {m_scopeReg, c->second, virtualRegisterForArgument(static_cast<int>(i) + 1)});
+            }
+        }
+    }
     emitFunctionDecls();
     for (auto& s : m_fn.body) emitStmt(s.get());
     if (m_fn.isProgram) emit(OpcodeID::op_end, {m_completion});
@@ -152,10 +223,15 @@ int32_t BytecodeGenerator::emitLoadVar(const std::string& name, int32_t dst, boo
     VarLocation loc = resolve(name);
     switch (loc.kind) {
     case VarLocation::Local: return move(dst, loc.reg);
+    case VarLocation::Callee: return move(dst, 3 /* CallFrameSlot::callee */);
     case VarLocation::Closure: {
         int32_t d = finalDst(dst);
-        emit(OpcodeID::op_resolve_scope, {d, m_scopeReg, loc.depth});
-        emit(OpcodeID::op_get_closure_var, {d, d, loc.index, newMetadata()});
+        int32_t s = m_scopeReg;  // 深度 0：直接用本函数的作用域寄存器
+        if (loc.depth > 0) {
+            emit(OpcodeID::op_resolve_scope, {d, m_scopeReg, loc.depth});
+            s = d;
+        }
+        emit(OpcodeID::op_get_closure_var, {d, s, loc.index, newMetadata()});
         return d;
     }
     case VarLocation::Global: {
@@ -171,10 +247,14 @@ void BytecodeGenerator::emitStoreVar(const std::string& name, int32_t value) {
     VarLocation loc = resolve(name);
     switch (loc.kind) {
     case VarLocation::Local: move(loc.reg, value); break;
+    case VarLocation::Callee: break;  // 函数表达式名字是只读绑定，非严格模式下静默忽略
     case VarLocation::Closure: {
         TempScope ts(*this);
-        int32_t s = newTemporary();
-        emit(OpcodeID::op_resolve_scope, {s, m_scopeReg, loc.depth});
+        int32_t s = m_scopeReg;
+        if (loc.depth > 0) {
+            s = newTemporary();
+            emit(OpcodeID::op_resolve_scope, {s, m_scopeReg, loc.depth});
+        }
         emit(OpcodeID::op_put_closure_var, {s, loc.index, value});
         break;
     }
@@ -446,7 +526,7 @@ int32_t BytecodeGenerator::emitExpr(const Node* n, int32_t dst) {
     }
     case NodeKind::Function: {
         int32_t d = finalDst(dst);
-        emit(OpcodeID::op_new_func, {d, functionIndex(static_cast<const FunctionExprNode*>(n)->func)});
+        emit(OpcodeID::op_new_func, {d, scopeOperand(), functionIndex(static_cast<const FunctionExprNode*>(n)->func)});
         return d;
     }
     case NodeKind::Unary: {

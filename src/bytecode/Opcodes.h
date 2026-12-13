@@ -57,7 +57,7 @@ namespace JSC {
     V(get_global, "rim")      /* dst, 名字, IC；不存在则抛 ReferenceError */  \
     V(try_get_global, "rim")  /* 同上，但不存在时得到 undefined（typeof 用）*/\
     V(put_global, "irm")      /* 名字, value, IC */                         \
-    V(new_func, "rf")         /* dst, 函数下标（捕获当前作用域） */          \
+    V(new_func, "rrf")        /* dst, 捕获的作用域, 函数下标 */              \
     V(call, "rrnrm")          /* dst, callee, argc(含this), 新帧寄存器, 剖析 */ \
     V(construct, "rrnrm")     /* 同 call；this 由 construct 按 callee.prototype 创建 */ \
     V(get_scope, "r")         /* dst = 当前函数的闭包作用域 */               \

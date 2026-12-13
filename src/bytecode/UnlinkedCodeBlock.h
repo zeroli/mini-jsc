@@ -3,6 +3,7 @@
 // 运行前由 CodeBlock 把它“链接”成真正的 JSValue 常量、Identifier 和 Metadata。
 #pragma once
 #include <cmath>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -46,6 +47,9 @@ struct UnlinkedCodeBlock {
     std::vector<std::string> localNames;  // 调试/反汇编用：局部寄存器 i 对应的变量名
 
     // ---- 闭包（第 11 步）----
+    // 本函数体内可见的闭包作用域链（由内向外）：每层是“变量名 → 槽位”。
+    // 若本函数有自己的作用域对象，第 0 层就是它。内层函数以此作为外层作用域链。
+    std::vector<std::map<std::string, int>> scopeChain;
     bool needsLexicalEnvironment = false;  // 有变量被内层函数捕获
     int numClosureVars = 0;
     int scopeRegister = 0;                 // 保存当前作用域的寄存器

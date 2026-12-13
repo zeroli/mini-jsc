@@ -19,6 +19,7 @@ namespace JSC {
 
 class Structure;
 class JSObject;
+class FunctionExecutable;
 
 // 指令附带的可写数据（JSC 中每种操作码有自己的 Metadata 结构，这里统一成一个）
 struct Metadata {
@@ -54,6 +55,7 @@ public:
     JSValue constant(int32_t reg) const { return m_constants[reg - FirstConstantRegisterIndex]; }
     Identifier identifier(int i) const { return m_identifiers[i]; }
     Metadata& metadata(int i) { return m_metadata[i]; }
+    FunctionExecutable* functionDecl(int i) const { return m_functions[i]; }
     // 找到覆盖 pc 的第一个异常处理器，返回其目标；没有则返回 -1
     int handlerFor(int pc) const;
 
@@ -67,6 +69,7 @@ private:
     std::vector<JSValue> m_constants;
     std::vector<Identifier> m_identifiers;
     std::vector<Metadata> m_metadata;
+    std::vector<FunctionExecutable*> m_functions;  // 内层函数（new_func 的 f 操作数下标）
 };
 
 }  // namespace JSC

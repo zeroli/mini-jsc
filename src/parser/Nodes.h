@@ -112,7 +112,16 @@ struct FunctionNode {
     std::vector<std::shared_ptr<FunctionNode>> functions;
     bool isProgram = false;
     int line = 0;
+    // 闭包分析结果（第 11 步，由 analyzeClosures 填写）：被内层函数引用的本函数变量/参数，
+    // 它们存放在堆上的 JSLexicalEnvironment 中，而不是寄存器里
+    std::vector<std::string> captured;
+    std::vector<std::string> freeVars;   // 自由变量（外层作用域或全局中的名字）
+    bool hasInnerFunctions = false;      // 体内有函数声明/表达式（需要把当前作用域交给它们）
 };
+
+// 自底向上计算每个函数的自由变量，求出各函数需要放进作用域对象的“被捕获变量”
+// （对应 JSC parser 中 Scope::collectFreeVariables / 捕获变量分析）
+void analyzeClosures(FunctionNode& program);
 
 // 把 AST 打印成 S 表达式，用于测试和 --dump-ast
 std::string dumpAST(const Node* n);

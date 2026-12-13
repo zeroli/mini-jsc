@@ -1,6 +1,7 @@
 #include "bytecode/CodeBlock.h"
 
 #include "heap/Heap.h"
+#include "runtime/JSFunction.h"
 #include "runtime/JSObject.h"
 #include "runtime/Operations.h"
 #include "runtime/VM.h"
@@ -31,6 +32,8 @@ CodeBlock* CodeBlock::create(VM& vm, std::shared_ptr<UnlinkedCodeBlock> unlinked
     }
     for (auto& s : u.identifiers) cb->m_identifiers.push_back(vm.ident(s));
     cb->m_metadata.resize(u.numMetadata);
+    // 内层函数的外层作用域链 = 本函数体内可见的作用域链
+    for (auto& f : u.functions) cb->m_functions.push_back(FunctionExecutable::create(vm, f, u.scopeChain));
     return cb;
 }
 
@@ -43,6 +46,7 @@ int CodeBlock::handlerFor(int pc) const {
 void CodeBlock::visitChildren(JSCell* cell, SlotVisitor& v) {
     auto* cb = static_cast<CodeBlock*>(cell);
     for (JSValue c : cb->m_constants) v.append(c);
+    for (auto* f : cb->m_functions) v.append(f);
     // JSC 中 IC 对 Structure 是弱引用（GC 后失效的缓存被清除）；这里简化为强引用
     for (auto& m : cb->m_metadata) {
         v.append(m.structure);

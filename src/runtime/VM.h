@@ -4,6 +4,7 @@
 #include <memory>
 #include <new>
 #include <utility>
+#include <vector>
 
 #include "heap/Heap.h"
 #include "runtime/Identifier.h"
@@ -29,6 +30,8 @@ public:
     // 原型为 null 的空对象 Structure、数组 Structure（原型会在第 14 步设置为 Array.prototype）
     Structure* nullPrototypeObjectStructure = nullptr;
     Structure* arrayStructure = nullptr;
+    // 函数对象的 Structure（原型会在第 14 步设置为 Function.prototype）
+    Structure* functionStructure = nullptr;
     // 按原型缓存的“空对象”初始 Structure（对应 JSC 的 StructureCache）
     Structure* emptyStructureForPrototype(JSValue proto);
 
@@ -43,6 +46,8 @@ public:
     // 解析 → 生成字节码 → 链接 CodeBlock → 由 LLInt 执行，返回程序完成值。
     // 语法错误抛 SyntaxError；未捕获的 JS 异常抛 JSException（值在 exception 中）。
     JSValue evaluate(const std::string& source);
+    // 从 C++ 调用一个 JS 值（函数）：非函数抛 TypeError
+    JSValue call(JSValue callee, JSValue thisValue, const std::vector<JSValue>& args);
 
 private:
     std::map<uint64_t, Structure*> m_structureCache;
