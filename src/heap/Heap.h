@@ -86,6 +86,10 @@ public:
     void deferGC() { ++m_deferDepth; }
     void undeferGC() { --m_deferDepth; }
 
+    // 写屏障：owner 中刚刚存入了 value。分代/增量 GC（第 19 步）需要它记录
+    // “老对象指向新对象”的边；在那之前它是空操作。所有修改堆对象引用的地方都必须调用。
+    void writeBarrier(const JSCell* owner, JSValue value) { (void)owner; (void)value; }
+
     bool isMarked(const JSCell* c) const;
     bool testAndSetMarked(const JSCell* c);
     // 保守扫描：p 是否指向（或指入）一个已分配的 cell

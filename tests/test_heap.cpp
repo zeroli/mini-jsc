@@ -50,6 +50,8 @@ TEST(heap_collects_unreachable_cells) {
     VM vm;
     vm.heap.conservativeScanEnabled = false;  // 只用显式根，结果完全确定
     Node::destroyed = 0;
+    vm.heap.collect();
+    const size_t base = vm.heap.liveCellCount();  // VM 自身持有的 cell（Structure 等）
     JSValue root;
     size_t id = vm.heap.addRootMarker([&](SlotVisitor& v) { v.append(root); });
     // 构造一条 10 个节点的链表，挂在 root 上
@@ -62,13 +64,13 @@ TEST(heap_collects_unreachable_cells) {
     root = JSValue::cell(head);
     allocateGarbage(vm, 1000);
     vm.heap.collect();
-    CHECK_EQ(vm.heap.liveCellCount(), size_t(10));
+    CHECK_EQ(vm.heap.liveCellCount(), base + 10);
     CHECK_EQ(Node::destroyed, 1000);
-    CHECK_EQ(vm.heap.stats().liveCellsAfterLastGC, size_t(10));
+    CHECK_EQ(vm.heap.stats().liveCellsAfterLastGC, base + 10);
     // 断开链表后全部回收
     root = JSValue::null();
     vm.heap.collect();
-    CHECK_EQ(vm.heap.liveCellCount(), size_t(0));
+    CHECK_EQ(vm.heap.liveCellCount(), base);
     vm.heap.removeRootMarker(id);
 }
 
@@ -99,14 +101,16 @@ TEST(heap_conservative_stack_scan_keeps_locals_alive) {
 TEST(heap_marked_argument_buffer_and_defer) {
     VM vm;
     vm.heap.conservativeScanEnabled = false;
+    vm.heap.collect();
+    const size_t base = vm.heap.liveCellCount();
     {
         MarkedArgumentBuffer args(vm.heap);
         for (int i = 0; i < 5; ++i) args.append(JSValue::cell(JSString::create(vm, "s")));
         vm.heap.collect();
-        CHECK_EQ(vm.heap.liveCellCount(), size_t(5));
+        CHECK_EQ(vm.heap.liveCellCount(), base + 5);
     }
     vm.heap.collect();
-    CHECK_EQ(vm.heap.liveCellCount(), size_t(0));
+    CHECK_EQ(vm.heap.liveCellCount(), base);
     // DeferGC 期间压力模式也不会触发 GC
     vm.heap.gcStressInterval = 1;
     size_t before = vm.heap.stats().fullCollections;
