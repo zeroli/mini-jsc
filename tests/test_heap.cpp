@@ -113,12 +113,13 @@ TEST(heap_marked_argument_buffer_and_defer) {
     CHECK_EQ(vm.heap.liveCellCount(), base);
     // DeferGC 期间压力模式也不会触发 GC
     vm.heap.gcStressInterval = 1;
-    size_t before = vm.heap.stats().fullCollections;
+    auto gcs = [&] { return vm.heap.stats().fullCollections + vm.heap.stats().edenCollections; };
+    size_t before = gcs();
     {
         DeferGC d(vm.heap);
         allocateGarbage(vm, 10);
     }
-    CHECK_EQ(vm.heap.stats().fullCollections, before);
+    CHECK_EQ(gcs(), before);
     allocateGarbage(vm, 3);
-    CHECK_EQ(vm.heap.stats().fullCollections, before + 3);
+    CHECK_EQ(gcs(), before + 3);
 }

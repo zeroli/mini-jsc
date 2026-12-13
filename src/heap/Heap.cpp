@@ -16,6 +16,12 @@ namespace JSC {
 
 void SlotVisitor::append(const JSCell* cell) {
     if (!cell) return;
+    if (verifySet) {
+        if (!verifySet->insert(cell).second) return;
+        if (!m_heap.isMarked(cell)) ++m_heap.verifierViolations;
+        m_stack.push_back(const_cast<JSCell*>(cell));
+        return;
+    }
     if (m_heap.testAndSetMarked(cell)) return;  // 已经标记过（或是老对象）
     m_stack.push_back(const_cast<JSCell*>(cell));
 }
@@ -82,8 +88,11 @@ SizeClassAllocator* Heap::allocatorFor(size_t bytes) {
 void* Heap::allocate(size_t bytes) {
     ++m_allocCount;
     bool stress = gcStressInterval && m_allocCount % gcStressInterval == 0;
-    if (!m_deferDepth && !m_collecting && (stress || m_bytesAllocatedThisCycle >= m_maxBytesBeforeGC))
-        collect(CollectionScope::Full);
+    if (!m_deferDepth && !m_collecting && (stress || m_bytesAllocatedThisCycle >= m_maxBytesBeforeGC)) {
+        // 分代策略：通常做 Eden GC；老生代比上次 Full GC 后增长一倍以上时做 Full GC
+        bool full = !generational || m_oldBytes > std::max(minHeapBytes, m_lastFullLiveBytes * 2);
+        collect(full ? CollectionScope::Full : CollectionScope::Eden);
+    }
 
     SizeClassAllocator* a = allocatorFor(bytes);
     if (!a) return allocatePrecise(bytes);
@@ -221,18 +230,32 @@ void Heap::sweepPrecise() {
 
 void Heap::collect(CollectionScope scope) {
     if (m_collecting) return;
+    if (!generational) scope = CollectionScope::Full;
     m_collecting = true;
     // 1. 结束上一轮的惰性清扫，保证 allocated 位准确；丢弃分配器手上的空闲链表
     sweepAll();
     for (auto& a : m_allocators) a.freeList = nullptr;
-    // 2. 清除标记位（Full GC）
-    for (auto& a : m_allocators)
-        for (auto* b : a.blocks) b->clearMarks();
-    for (auto* p : m_precise) p->marked = false;
-    // 3. 标记
     SlotVisitor v(*this);
+    if (scope == CollectionScope::Full) {
+        // 2a. Full GC：清除所有标记位，记忆集也作废（所有对象都会被重新遍历）
+        for (auto& a : m_allocators)
+            for (auto* b : a.blocks) b->clearMarks();
+        for (auto* p : m_precise) p->marked = false;
+        m_rememberedSet.clear();
+    } else {
+        // 2b. Eden GC：保留标记位（粘性标记 = 老对象），只额外扫描记忆集
+        for (JSCell* c : m_rememberedSet) v.appendUnconditionally(c);
+        for (JSCell* c : m_alwaysRemembered)
+            if (isMarked(c)) v.appendUnconditionally(c);
+        m_rememberedSet.clear();
+    }
+    // 3. 标记
     markRoots(v);
     v.drain();
+    if (verifyMarking) verify();
+    // 未标记的永久记忆 cell 即将被清扫，从集合中移除（否则地址复用后会访问到别的对象）
+    for (auto it = m_alwaysRemembered.begin(); it != m_alwaysRemembered.end();)
+        it = isMarked(*it) ? std::next(it) : m_alwaysRemembered.erase(it);
     // 4. 大对象立即清扫；普通块标记为待清扫（惰性）
     sweepPrecise();
     for (auto& a : m_allocators) {
@@ -242,9 +265,24 @@ void Heap::collect(CollectionScope scope) {
     ++(scope == CollectionScope::Full ? m_stats.fullCollections : m_stats.edenCollections);
     m_stats.liveCellsAfterLastGC = v.visitedCells();
     m_stats.liveBytesAfterLastGC = v.visitedBytes();
+    if (scope == CollectionScope::Full) {
+        m_lastFullLiveBytes = m_oldBytes = v.visitedBytes();
+    } else {
+        // Eden GC 访问到的（新晋升 + 记忆集重扫）都算进老生代估计，偏大但安全
+        m_oldBytes += v.visitedBytes();
+    }
     m_bytesAllocatedThisCycle = 0;
-    m_maxBytesBeforeGC = std::max(minHeapBytes, v.visitedBytes() * 2);
+    m_maxBytesBeforeGC = std::max(minHeapBytes, m_lastFullLiveBytes * 2);
     m_collecting = false;
+}
+
+// 校验：从根出发做一次不依赖标记位的完整遍历，可达却未标记的 cell 计入 verifierViolations
+void Heap::verify() {
+    std::unordered_set<const JSCell*> seen;
+    SlotVisitor v(*this);
+    v.verifySet = &seen;
+    markRoots(v);
+    v.drain();
 }
 
 size_t Heap::liveCellCount() {

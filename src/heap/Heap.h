@@ -37,6 +37,10 @@ public:
     bool isEmpty() const { return m_stack.empty(); }
     size_t visitedBytes() const { return m_visitedBytes; }
     size_t visitedCells() const { return m_visitedCells; }
+    // 不检查标记位，直接把 cell 放进工作栈（重新扫描记忆集中的老对象）
+    void appendUnconditionally(JSCell* c) { m_stack.push_back(c); }
+    // 校验模式：用独立集合代替标记位
+    std::unordered_set<const JSCell*>* verifySet = nullptr;
     Heap& heap() { return m_heap; }
 
 private:
@@ -86,9 +90,27 @@ public:
     void deferGC() { ++m_deferDepth; }
     void undeferGC() { --m_deferDepth; }
 
-    // 写屏障：owner 中刚刚存入了 value。分代/增量 GC（第 19 步）需要它记录
-    // “老对象指向新对象”的边；在那之前它是空操作。所有修改堆对象引用的地方都必须调用。
-    void writeBarrier(const JSCell* owner, JSValue value) { (void)owner; (void)value; }
+    // 写屏障：owner 中刚刚存入了 value（对应 JSC 的 Heap::writeBarrier）。
+    // 分代 GC 使用“粘性标记位”（sticky mark bits）：Eden GC 不清除标记位，已标记 = 老对象。
+    // 老对象 owner 存入一个未标记（新生代）cell 时，把 owner 放进记忆集（remembered set），
+    // 下次 Eden GC 会重新扫描它的子对象——否则只被老对象引用的新对象会被误回收。
+    void writeBarrier(const JSCell* owner, JSValue value) {
+        if (!generational || !owner || !value.isCell()) return;
+        if (isMarked(owner) && !isMarked(value.asCell())) m_rememberedSet.insert(const_cast<JSCell*>(owner));
+    }
+    // 永久记忆：这类 cell（CodeBlock）内部有大量不经过写屏障的写入（IC 元数据、JIT 代码），
+    // 每次 Eden GC 都重新扫描它们。JSC 中 CodeBlock 也会在 GC 时被特殊处理。
+    void addAlwaysRemembered(JSCell* c) { m_alwaysRemembered.insert(c); }
+    void removeAlwaysRemembered(JSCell* c) { m_alwaysRemembered.erase(c); }
+    size_t rememberedSetSize() const { return m_rememberedSet.size(); }
+    bool isRemembered(const JSCell* c) const { return m_rememberedSet.count(const_cast<JSCell*>(c)) != 0; }
+
+    // 分代 GC 开关：关闭时每次自动 GC 都是 Full GC
+    bool generational = true;
+    // 校验模式：每次 GC 标记后再做一次独立的全量可达性遍历，
+    // 统计“可达但未被标记”的 cell（说明漏了写屏障）
+    bool verifyMarking = false;
+    size_t verifierViolations = 0;
 
     bool isMarked(const JSCell* c) const;
     bool testAndSetMarked(const JSCell* c);
@@ -112,6 +134,12 @@ private:
     void markRoots(SlotVisitor& v);
     void scanConservatively(SlotVisitor& v);
     void sweepPrecise();
+    void verify();
+
+    std::unordered_set<JSCell*> m_rememberedSet;
+    std::unordered_set<JSCell*> m_alwaysRemembered;
+    size_t m_oldBytes = 0;             // 估计的老生代大小
+    size_t m_lastFullLiveBytes = 0;    // 上次 Full GC 后存活字节数
 
     std::vector<SizeClassAllocator> m_allocators;
     std::vector<size_t> m_sizeClasses;

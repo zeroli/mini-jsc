@@ -15,6 +15,7 @@ CodeBlock* CodeBlock::create(VM& vm, std::shared_ptr<UnlinkedCodeBlock> unlinked
     // 链接期间 cb 位于 C++ 栈上，保守扫描会把它当作根，已链接的常量也因此存活。
     CodeBlock* cb = allocateCell<CodeBlock>(vm, std::move(unlinked));
     cb->m_owner = std::move(owner);
+    vm.heap.addAlwaysRemembered(cb);
     const UnlinkedCodeBlock& u = *cb->m_unlinked;
     cb->m_constants.reserve(u.constants.size());
     for (auto& c : u.constants) {
