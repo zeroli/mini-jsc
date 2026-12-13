@@ -121,6 +121,8 @@ struct BasicBlock {
     std::vector<int> nodes;
     std::vector<int> successors;    // Jump: [target]；Branch: [taken, notTaken]
     std::vector<int> predecessors;
+    // SSA：块末尾每个局部变量的值（寄存器, 节点），LICM 外提可能 exit 的节点时用作 exitState
+    std::vector<std::pair<int32_t, int>> tailState;
 };
 
 struct Graph {

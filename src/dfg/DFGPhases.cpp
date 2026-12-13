@@ -191,29 +191,36 @@ void localCSE(Graph& g) {
     g.compact();
 }
 
-// 死代码消除：没有副作用、结果也没人用的节点删掉（反复进行直到不动点）
+// 死代码消除：从“有副作用的节点”出发标记所有被用到的节点，其余节点删掉（≈ JSC 的 DCEPhase）。
+// SSA 下 Phi 被用到时，喂给它的所有 Upsilon 也随之存活；Phi 无人使用时，连同它的 Upsilon 一起删除。
 void deadCodeElimination(Graph& g) {
-    for (bool changed = true; changed;) {
-        changed = false;
-        std::vector<int> uses(g.nodes.size(), 0);
-        for (const auto& b : g.blocks)
-            for (int i : b.nodes) {
-                const Node& n = g.nodes[i];
-                for (int c : n.children) uses[c]++;
-                for (const auto& e : n.exitState) uses[e.second]++;
-                if (n.op == NodeOp::Upsilon) uses[n.phi]++;
-            }
-        for (const auto& b : g.blocks)
-            for (int i : b.nodes) {
-                Node& n = g.nodes[i];
-                if (!n.dead && uses[i] == 0 && n.isRemovable()) {
-                    n.dead = true;
-                    g.stats.dceEliminated++;
-                    changed = true;
-                }
-            }
-        g.compact();
+    std::vector<std::vector<int>> upsilonsOf(g.nodes.size());
+    for (const auto& b : g.blocks)
+        for (int i : b.nodes)
+            if (g.nodes[i].op == NodeOp::Upsilon) upsilonsOf[g.nodes[i].phi].push_back(i);
+    std::vector<char> live(g.nodes.size(), 0);
+    std::vector<int> work;
+    for (const auto& b : g.blocks)
+        for (int i : b.nodes)
+            if (!g.nodes[i].isRemovable() && g.nodes[i].op != NodeOp::Upsilon) work.push_back(i);
+    while (!work.empty()) {
+        int i = work.back();
+        work.pop_back();
+        if (live[i]) continue;
+        live[i] = 1;
+        const Node& n = g.nodes[i];
+        for (int c : n.children) work.push_back(c);
+        for (const auto& e : n.exitState) work.push_back(e.second);
+        if (n.op == NodeOp::Phi)
+            for (int u : upsilonsOf[i]) work.push_back(u);
     }
+    for (const auto& b : g.blocks)
+        for (int i : b.nodes)
+            if (!live[i]) {
+                g.nodes[i].dead = true;
+                g.stats.dceEliminated++;
+            }
+    g.compact();
 }
 
 }  // namespace DFG

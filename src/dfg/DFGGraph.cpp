@@ -86,6 +86,8 @@ void Graph::applyReplacements(const std::vector<int>& replacement) {
         for (int& c : n.children) c = resolve(c);
         for (auto& e : n.exitState) e.second = resolve(e.second);
     }
+    for (auto& b : blocks)
+        for (auto& e : b.tailState) e.second = resolve(e.second);
 }
 
 int Graph::blockForBytecode(int bytecodeOffset) const {

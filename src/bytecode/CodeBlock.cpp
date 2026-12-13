@@ -89,6 +89,8 @@ void CodeBlock::setBaselineCode(std::unique_ptr<JITCode> c) {
 }
 
 void CodeBlock::setOptimizedCode(std::unique_ptr<JITCode> c) {
+    // 旧代码可能正在执行（例如 DFG 代码在入口处触发了 FTL 编译），先放进墓地
+    if (m_optimizedCode) m_graveyard.push_back(std::move(m_optimizedCode));
     m_optimizedCode = std::move(c);
     m_jitType = m_optimizedCode ? m_optimizedCode->type() : (m_baselineCode ? JITType::BaselineJIT : JITType::InterpreterThunk);
 }

@@ -122,6 +122,21 @@ bool Interpreter::checkTierUp(CodeBlock* cb, int weight) {
         m_vm.logTierUp("tier-up: " + cb->name() + " Baseline -> DFG");
         return true;
     }
+    if (cb->jitType() == JITType::DFGJIT) {
+        // DFG → FTL：新代码只能从函数入口进入（SSA 图没有 OSR entry），所以从下一次调用起生效
+        if (!o.useFTL || cb->ftlCompileFailed) return false;
+        if (!cb->addToCounter(weight, o.ftlThreshold)) return false;
+        cb->resetCounter();
+        auto code = compileFTL(m_vm, cb);
+        if (!code) {
+            cb->ftlCompileFailed = true;
+            m_vm.logTierUp("ftl-compile-failed: " + cb->name());
+            return false;
+        }
+        cb->setOptimizedCode(std::move(code));
+        m_vm.logTierUp("tier-up: " + cb->name() + " DFG -> FTL");
+        return true;
+    }
     return false;
 }
 
