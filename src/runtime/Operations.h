@@ -5,6 +5,7 @@
 #pragma once
 #include <string>
 
+#include "runtime/Identifier.h"
 #include "runtime/JSValue.h"
 
 namespace JSC {
@@ -30,6 +31,17 @@ enum class CompareOp { Less, LessEq, Greater, GreaterEq };
 bool jsCompare(VM& vm, JSValue a, JSValue b, CompareOp op);
 
 const char* typeofString(JSValue v);
+
+// ---- 属性访问慢路径（第 09 步；第 10 步的内联缓存未命中时也走这里）----
+// base 为 undefined/null 时抛 TypeError。字符串支持 length 与下标；数组的 length 来自 butterfly。
+JSValue getById(VM& vm, JSValue base, Identifier name);
+void putById(VM& vm, JSValue base, Identifier name, JSValue value);
+JSValue getByVal(VM& vm, JSValue base, JSValue key);
+void putByVal(VM& vm, JSValue base, JSValue key, JSValue value);
+bool deleteById(VM& vm, JSValue base, Identifier name);
+bool deleteByVal(VM& vm, JSValue base, JSValue key);
+// 把属性键转换为 Identifier（ToPropertyKey）
+Identifier toPropertyKey(VM& vm, JSValue key);
 
 // 抛出 JS 异常：把异常值存入 vm.exception，再抛出 C++ 的 JSException 作为“信号”。
 // 第 13 步之前异常值是 "Kind: message" 字符串，第 13 步换成真正的 Error 对象。

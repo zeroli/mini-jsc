@@ -41,6 +41,12 @@ VM::~VM() {
 JSValue VM::evaluate(const std::string& source) {
     std::shared_ptr<FunctionNode> ast = parse(source);
     std::shared_ptr<UnlinkedCodeBlock> unlinked = BytecodeGenerator::generate(*ast);
+    // 声明实例化（对应 JSC 的 ProgramExecutable::initializeGlobalProperties）：
+    // 执行前把顶层 var/函数名定义到全局对象上（已存在的保持原值）
+    for (auto& name : ast->vars)
+        if (!globalObject->hasProperty(*this, ident(name))) globalObject->put(*this, ident(name), JSValue::undefined());
+    for (auto& f : ast->functions)
+        if (!globalObject->hasProperty(*this, ident(f->name))) globalObject->put(*this, ident(f->name), JSValue::undefined());
     CodeBlock* cb = CodeBlock::create(*this, std::move(unlinked), std::move(ast));
     return interpreter->executeProgram(cb);
 }

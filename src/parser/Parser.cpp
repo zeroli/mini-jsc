@@ -267,7 +267,7 @@ NodePtr Parser::binary(int minPrec) {
 NodePtr Parser::unary() {
     Tok t = cur().type;
     int line = cur().line;
-    if (t == Tok::Not || t == Tok::Minus || t == Tok::Plus || t == Tok::BitNot || t == Tok::Typeof) {
+    if (t == Tok::Not || t == Tok::Minus || t == Tok::Plus || t == Tok::BitNot || t == Tok::Typeof || t == Tok::Delete) {
         ++m_i;
         auto u = std::make_unique<UnaryNode>(t, unary());
         u->line = line;
@@ -408,7 +408,7 @@ static const char* opText(Tok t) {
     case Tok::GreaterEq: return ">="; case Tok::AndAnd: return "&&"; case Tok::OrOr: return "||";
     case Tok::Not: return "!"; case Tok::BitAnd: return "&"; case Tok::BitOr: return "|";
     case Tok::BitXor: return "^"; case Tok::BitNot: return "~"; case Tok::Shl: return "<<";
-    case Tok::Shr: return ">>"; case Tok::UShr: return ">>>"; case Tok::Typeof: return "typeof";
+    case Tok::Shr: return ">>"; case Tok::UShr: return ">>>"; case Tok::Typeof: return "typeof"; case Tok::Delete: return "delete";
     case Tok::Assign: return "="; case Tok::PlusAssign: return "+="; case Tok::MinusAssign: return "-=";
     case Tok::StarAssign: return "*="; case Tok::SlashAssign: return "/="; case Tok::PercentAssign: return "%=";
     default: return "?";

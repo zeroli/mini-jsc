@@ -143,6 +143,83 @@ const char* typeofString(JSValue v) {
     return "object";
 }
 
+// ------------------------------------------------------------------ 属性访问
+
+Identifier toPropertyKey(VM& vm, JSValue key) {
+    if (isString(key)) return vm.ident(asString(key)->value());
+    return vm.ident(toString(vm, key));
+}
+
+static void checkObjectCoercible(VM& vm, JSValue base, const std::string& name, const char* verb) {
+    if (base.isUndefinedOrNull() || base.isEmpty())
+        throwError(vm, "TypeError", std::string("Cannot ") + verb + " property '" + name + "' of " + toString(vm, base));
+}
+
+JSValue getById(VM& vm, JSValue base, Identifier name) {
+    checkObjectCoercible(vm, base, name.string(), "read");
+    if (isObject(base)) {
+        if (isArray(base) && name.string() == "length")
+            return JSValue::number(static_cast<JSArray*>(asObject(base))->length());
+        JSValue v = asObject(base)->get(vm, name);
+        return v.isEmpty() ? JSValue::undefined() : v;
+    }
+    if (isString(base)) {
+        const std::string& s = asString(base)->value();
+        if (name.string() == "length") return JSValue::int32(static_cast<int32_t>(s.size()));
+        uint32_t i;
+        if (parseArrayIndex(name.string(), i) && i < s.size()) return jsString(vm, std::string(1, s[i]));
+    }
+    return JSValue::undefined();  // 第 14 步：Number/String/Boolean.prototype 上的方法
+}
+
+void putById(VM& vm, JSValue base, Identifier name, JSValue value) {
+    checkObjectCoercible(vm, base, name.string(), "set");
+    if (!isObject(base)) return;  // 给原始值设置属性：非严格模式下静默忽略
+    JSObject* o = asObject(base);
+    if (isArray(base) && name.string() == "length") {
+        double n = toNumber(vm, value);
+        if (n < 0 || n != std::floor(n) || n > 4294967295.0) throwError(vm, "RangeError", "Invalid array length");
+        static_cast<JSArray*>(o)->setLength(vm, static_cast<uint32_t>(n));
+        return;
+    }
+    o->put(vm, name, value);
+}
+
+JSValue getByVal(VM& vm, JSValue base, JSValue key) {
+    // 快速路径：对象 + 非负 int32 下标，直接读 butterfly
+    if (key.isInt32() && key.asInt32() >= 0) {
+        uint32_t i = static_cast<uint32_t>(key.asInt32());
+        if (isObject(base)) {
+            JSValue v = asObject(base)->getIndexWithProto(vm, i);
+            return v.isEmpty() ? JSValue::undefined() : v;
+        }
+        if (isString(base)) {
+            const std::string& s = asString(base)->value();
+            return i < s.size() ? jsString(vm, std::string(1, s[i])) : JSValue::undefined();
+        }
+    }
+    checkObjectCoercible(vm, base, toString(vm, key), "read");
+    return getById(vm, base, toPropertyKey(vm, key));
+}
+
+void putByVal(VM& vm, JSValue base, JSValue key, JSValue value) {
+    if (key.isInt32() && key.asInt32() >= 0 && isObject(base)) {
+        asObject(base)->putIndex(vm, static_cast<uint32_t>(key.asInt32()), value);
+        return;
+    }
+    checkObjectCoercible(vm, base, toString(vm, key), "set");
+    putById(vm, base, toPropertyKey(vm, key), value);
+}
+
+bool deleteById(VM& vm, JSValue base, Identifier name) {
+    checkObjectCoercible(vm, base, name.string(), "delete");
+    if (!isObject(base)) return true;
+    if (isArray(base) && name.string() == "length") return false;  // 不可配置
+    return asObject(base)->deleteProperty(vm, name);
+}
+
+bool deleteByVal(VM& vm, JSValue base, JSValue key) { return deleteById(vm, base, toPropertyKey(vm, key)); }
+
 void throwException(VM& vm, JSValue value) {
     vm.exception = value;
     throw JSException{};

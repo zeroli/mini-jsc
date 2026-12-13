@@ -200,6 +200,29 @@ JSValue Interpreter::run(JSValue* fp) {
                     throwError(vm, "InternalError", "return to JS caller not supported yet");
                 }
 
+                // ---------------- 对象与属性访问（第 10 步加入内联缓存）----------------
+                case OpcodeID::op_new_object:
+                    // 第 14 步之前还没有 Object.prototype，用原型为 null 的初始 Structure
+                    REG(1) = JSValue::cell(JSObject::create(vm, vm.emptyStructureForPrototype(JSValue::null())));
+                    NEXT(new_object);
+                case OpcodeID::op_new_array: {
+                    int count = OPERAND(3);
+                    JSArray* a = JSArray::create(vm, 0);
+                    for (int i = 0; i < count; ++i) a->putIndex(vm, static_cast<uint32_t>(i), fp[OPERAND(2) + i]);
+                    REG(1) = JSValue::cell(a);
+                    NEXT(new_array);
+                }
+                case OpcodeID::op_get_by_id: REG(1) = getById(vm, GET(2), cb->identifier(OPERAND(3))); NEXT(get_by_id);
+                case OpcodeID::op_put_by_id: putById(vm, GET(1), cb->identifier(OPERAND(2)), GET(3)); NEXT(put_by_id);
+                case OpcodeID::op_get_by_val: REG(1) = getByVal(vm, GET(2), GET(3)); NEXT(get_by_val);
+                case OpcodeID::op_put_by_val: putByVal(vm, GET(1), GET(2), GET(3)); NEXT(put_by_val);
+                case OpcodeID::op_del_by_id:
+                    REG(1) = JSValue::boolean(deleteById(vm, GET(2), cb->identifier(OPERAND(3))));
+                    NEXT(del_by_id);
+                case OpcodeID::op_del_by_val:
+                    REG(1) = JSValue::boolean(deleteByVal(vm, GET(2), GET(3)));
+                    NEXT(del_by_val);
+
                 // ---------------- 全局变量 ----------------
                 case OpcodeID::op_get_global:
                 case OpcodeID::op_try_get_global: {

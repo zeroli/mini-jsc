@@ -451,6 +451,23 @@ int32_t BytecodeGenerator::emitExpr(const Node* n, int32_t dst) {
     }
     case NodeKind::Unary: {
         auto u = static_cast<const UnaryNode*>(n);
+        if (u->op == Tok::Delete) {
+            int32_t d = finalDst(dst);
+            TempScope ts(*this);
+            const Node* t = u->expr.get();
+            if (t->kind == NodeKind::Member) {
+                auto m = static_cast<const MemberNode*>(t);
+                emit(OpcodeID::op_del_by_id, {d, emitExpr(m->object.get()), identifier(m->name)});
+            } else if (t->kind == NodeKind::Index) {
+                auto m = static_cast<const IndexNode*>(t);
+                int32_t base = emitExpr(m->object.get(), newTemporary());
+                emit(OpcodeID::op_del_by_val, {d, base, emitExpr(m->index.get())});
+            } else {
+                emitExpr(t);  // delete 非属性引用：求值后得到 true
+                move(d, constant({ConstantValue::True}));
+            }
+            return d;
+        }
         int32_t d = finalDst(dst);
         TempScope ts(*this);
         int32_t v;
