@@ -58,6 +58,8 @@ public:
     FunctionExecutable* functionDecl(int i) const { return m_functions[i]; }
     // 找到覆盖 pc 的第一个异常处理器，返回其目标；没有则返回 -1
     int handlerFor(int pc) const;
+    // 字节码偏移对应的源码行号（异常对象的 line 属性用）
+    int lineForPC(int pc) const;
 
     static void visitChildren(JSCell*, SlotVisitor&);
     explicit CodeBlock(std::shared_ptr<UnlinkedCodeBlock> u)

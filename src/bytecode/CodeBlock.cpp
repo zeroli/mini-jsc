@@ -43,6 +43,15 @@ int CodeBlock::handlerFor(int pc) const {
     return -1;
 }
 
+int CodeBlock::lineForPC(int pc) const {
+    int line = 0;
+    for (auto& e : m_unlinked->lineTable) {
+        if (e.first > pc) break;
+        line = e.second;
+    }
+    return line;
+}
+
 void CodeBlock::visitChildren(JSCell* cell, SlotVisitor& v) {
     auto* cb = static_cast<CodeBlock*>(cell);
     for (JSValue c : cb->m_constants) v.append(c);

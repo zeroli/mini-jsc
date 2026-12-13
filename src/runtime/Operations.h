@@ -18,6 +18,8 @@ JSValue jsString(VM& vm, std::string s);
 bool toBoolean(JSValue v);
 double toNumber(VM& vm, JSValue v);
 std::string toString(VM& vm, JSValue v);
+// ToPrimitive：对象按 valueOf/toString（preferNumber=false 时先 toString）转成原始值，可能调用 JS 代码
+JSValue toPrimitive(VM& vm, JSValue v, bool preferNumber);
 double stringToNumber(const std::string& s);
 int32_t toInt32(double d);
 uint32_t toUint32(double d);

@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdlib>
 
+#include "runtime/ErrorConstructors.h"
+#include "runtime/JSFunction.h"
 #include "runtime/JSObject.h"
 #include "runtime/JSString.h"
 #include "runtime/VM.h"
@@ -54,17 +56,12 @@ double toNumber(VM& vm, JSValue v) {
     if (v.isNull()) return 0;
     if (v.isUndefined() || v.isEmpty()) return NAN;
     if (isString(v)) return stringToNumber(asString(v)->value());
-    return stringToNumber(toString(vm, v));  // 对象：ToPrimitive(hint Number) 的简化版
+    return toNumber(vm, toPrimitive(vm, v, true));
 }
 
-std::string toString(VM& vm, JSValue v) {
-    if (v.isInt32()) return std::to_string(v.asInt32());
-    if (v.isNumber()) return numberToString(v.asDouble());
-    if (v.isBoolean()) return v.asBoolean() ? "true" : "false";
-    if (v.isNull()) return "null";
-    if (v.isUndefined() || v.isEmpty()) return "undefined";
-    if (isString(v)) return asString(v)->value();
-    if (isArray(v)) {  // Array.prototype.toString → join(",")
+// 没有可用的 valueOf/toString 方法时（例如原型为 null 的对象）的兜底字符串
+static std::string defaultObjectString(VM& vm, JSValue v) {
+    if (isArray(v)) {  // Array.prototype.join(",") 的语义
         auto* a = static_cast<JSArray*>(asObject(v));
         std::string out;
         for (uint32_t i = 0; i < a->length(); ++i) {
@@ -74,8 +71,32 @@ std::string toString(VM& vm, JSValue v) {
         }
         return out;
     }
-    if (v.asCell()->isFunction()) return "function";
+    if (v.asCell()->isFunction()) return "function " + static_cast<JSFunction*>(asObject(v))->name() + "() { [code] }";
     return "[object Object]";
+}
+
+JSValue toPrimitive(VM& vm, JSValue v, bool preferNumber) {
+    if (!isObject(v)) return v;
+    const char* order[2] = {"valueOf", "toString"};
+    if (!preferNumber) std::swap(order[0], order[1]);
+    for (const char* m : order) {
+        JSValue f = asObject(v)->get(vm, vm.ident(m));
+        if (isFunction(f)) {
+            JSValue r = vm.call(f, v, {});
+            if (!isObject(r)) return r;
+        }
+    }
+    return jsString(vm, defaultObjectString(vm, v));
+}
+
+std::string toString(VM& vm, JSValue v) {
+    if (v.isInt32()) return std::to_string(v.asInt32());
+    if (v.isNumber()) return numberToString(v.asDouble());
+    if (v.isBoolean()) return v.asBoolean() ? "true" : "false";
+    if (v.isNull()) return "null";
+    if (v.isUndefined() || v.isEmpty()) return "undefined";
+    if (isString(v)) return asString(v)->value();
+    return toString(vm, toPrimitive(vm, v, false));
 }
 
 int32_t toInt32(double d) {
@@ -88,10 +109,10 @@ int32_t toInt32(double d) {
 uint32_t toUint32(double d) { return static_cast<uint32_t>(toInt32(d)); }
 
 JSValue jsAdd(VM& vm, JSValue a, JSValue b) {
-    // 对象先转原始值（简化：数组/对象都转字符串）
-    bool aStr = isString(a) || isObject(a);
-    bool bStr = isString(b) || isObject(b);
-    if (aStr || bStr) return jsString(vm, toString(vm, a) + toString(vm, b));
+    // 对象先 ToPrimitive（无 hint，按 valueOf → toString 的顺序；Date 除外，这里不涉及）
+    if (isObject(a)) a = toPrimitive(vm, a, true);
+    if (isObject(b)) b = toPrimitive(vm, b, true);
+    if (isString(a) || isString(b)) return jsString(vm, toString(vm, a) + toString(vm, b));
     return JSValue::number(toNumber(vm, a) + toNumber(vm, b));
 }
 
@@ -108,8 +129,8 @@ bool looseEquals(VM& vm, JSValue a, JSValue b) {
     if (isString(a) && isString(b)) return strictEquals(a, b);
     if (isObject(a) && isObject(b)) return a == b;
     // 其余情况：两边都转成原始值再按数字比较（布尔→数字，字符串→数字）
-    if (isObject(a)) return looseEquals(vm, jsString(vm, toString(vm, a)), b);
-    if (isObject(b)) return looseEquals(vm, a, jsString(vm, toString(vm, b)));
+    if (isObject(a)) return looseEquals(vm, toPrimitive(vm, a, true), b);
+    if (isObject(b)) return looseEquals(vm, a, toPrimitive(vm, b, true));
     return toNumber(vm, a) == toNumber(vm, b);
 }
 
@@ -261,7 +282,7 @@ void throwException(VM& vm, JSValue value) {
 }
 
 void throwError(VM& vm, const char* kind, const std::string& message) {
-    throwException(vm, jsString(vm, std::string(kind) + ": " + message));
+    throwException(vm, JSValue::cell(createError(vm, kind, message)));
 }
 
 }  // namespace JSC

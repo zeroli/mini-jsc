@@ -3,6 +3,7 @@
 #include "bytecode/BytecodeGenerator.h"
 #include "bytecode/CodeBlock.h"
 #include "interpreter/Interpreter.h"
+#include "runtime/ErrorConstructors.h"
 #include "parser/Parser.h"
 #include "runtime/JSFunction.h"
 #include "runtime/JSObject.h"
@@ -21,6 +22,7 @@ VM::VM() {
         v.append(arrayStructure);
         v.append(functionStructure);
         v.append(objectPrototype);
+        for (JSObject* p : errorPrototypes) v.append(p);
         v.append(globalObject);
         v.append(exception);
         for (auto& e : m_structureCache) {
@@ -34,6 +36,7 @@ VM::VM() {
     arrayStructure = Structure::indexingTransition(*this, arrayStructure, IndexingType::Contiguous);
     functionStructure = Structure::create(*this, JSValue::null(), JSType::Function, &JSFunction::s_info);
     globalObject = JSObject::create(*this, emptyStructureForPrototype(JSValue::null()));
+    installErrorConstructors(*this, globalObject);
     interpreter = std::make_unique<Interpreter>(*this);
 }
 

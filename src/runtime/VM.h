@@ -34,6 +34,8 @@ public:
     Structure* functionStructure = nullptr;
     // Object.prototype（第 14 步创建；之前为 null，普通对象没有原型）
     JSValue objectPrototype = JSValue::null();
+    // Error.prototype 与各 NativeError.prototype（第 13 步，下标见 ErrorType）
+    JSObject* errorPrototypes[7] = {};
     // 按原型缓存的“空对象”初始 Structure（对应 JSC 的 StructureCache）
     Structure* emptyStructureForPrototype(JSValue proto);
 

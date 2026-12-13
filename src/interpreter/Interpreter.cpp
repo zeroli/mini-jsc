@@ -6,6 +6,7 @@
 
 #include "bytecode/CodeBlock.h"
 #include "bytecode/InlineCache.h"
+#include "runtime/ErrorConstructors.h"
 #include "runtime/JSFunction.h"
 #include "runtime/JSObject.h"
 #include "runtime/Operations.h"
@@ -361,6 +362,13 @@ JSValue Interpreter::run(JSValue* fp) {
                 }
             }
         } catch (const JSException&) {
+            // Error 对象第一次被抛出时记下源码行号（JSC 记录的是完整的调用栈 stack 属性）
+            if (isErrorInstance(vm, vm.exception)) {
+                JSObject* e = asObject(vm.exception);
+                JSValue existing;
+                if (!e->getOwn(vm.ident("line"), existing))
+                    e->put(vm, vm.ident("line"), JSValue::int32(cb->lineForPC(pc)), DontEnum);
+            }
             // 逐帧展开：在当前帧找覆盖 pc 的处理器；找不到就弹出本帧，到调用者的 call 指令处继续找，
             // 直到入口帧（再交给 C++ 调用者）
             for (;;) {
